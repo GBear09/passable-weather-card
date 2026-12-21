@@ -1,15 +1,15 @@
 /**
  * Passable Weather Card
- * Version: 1.0.0
+ * Version: 1.0.1
  * GitHub: https://github.com/GBear09/passable-weather-card
  *
  * Material 3 Expressive Home Assistant weather card aligned with the Passable card
- * design system. Features Daily/Hourly multi-metric forecast charts, native NEXRAD/MRMS
- * radar with NWS alert polygons & Blitzortung/GOES GLM lightning, dual Sun+Moon astronomy,
- * and optional Passable ecosystem hooks (Smart Climate, Storm Watch, Solar Forecast).
+ * design system. Features Daily/Hourly multi-metric forecast charts, native NOAA OpenGeo
+ * NEXRAD/Precip-Type radar with NWS alert polygons & Blitzortung lightning, dual Sun+Moon
+ * astronomy, and optional Passable ecosystem hooks (Smart Climate, Storm Watch, Solar Forecast).
  */
 
-const CARD_VERSION = "1.0.0";
+const CARD_VERSION = "1.0.1";
 
 const LitElement = Object.getPrototypeOf(
   customElements.get("ha-panel-lovelace") ||
@@ -60,9 +60,21 @@ const CONDITION_META = {
   exceptional: { label: "Severe", icon: "mdi:alert-decagram", color: "#f87171" },
 };
 
-const IEM_OFFSETS = [
-  "-m50m", "-m45m", "-m40m", "-m35m", "-m30m", "-m25m", "-m20m", "-m15m", "-m10m", "-m05m", "",
-];
+function sampleRecentTimes(rawCsv, maxFrames = 10) {
+  if (!rawCsv) return [];
+  const all = rawCsv
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (all.length <= maxFrames) return all;
+  const recent = all.slice(-Math.min(all.length, 30));
+  const out = [];
+  for (let i = 0; i < maxFrames; i++) {
+    const idx = Math.round((i / (maxFrames - 1)) * (recent.length - 1));
+    if (!out.includes(recent[idx])) out.push(recent[idx]);
+  }
+  return out;
+}
 
 const MOON_PHASE_NAMES = [
   "New Moon",
@@ -314,11 +326,12 @@ class PassableWeatherCard extends LitElement {
       _radarLayerMrms: { state: true },
       _radarLayerPolygons: { state: true },
       _radarLayerLightning: { state: true },
-      _radarLayerGlm: { state: true },
       _radarLayerQuakes: { state: true },
       _radarLayerFires: { state: true },
       _radarLabelsOnTop: { state: true },
       _radarShowRings: { state: true },
+      _noaaBrefTimes: { state: true },
+      _noaaPcpnTimes: { state: true },
       _rainViewerFrames: { state: true },
       _rainViewerHost: { state: true },
       _nwsAlerts: { state: true },
@@ -345,17 +358,18 @@ class PassableWeatherCard extends LitElement {
     this._radarZoom = 9;
     this._radarCenterLat = null;
     this._radarCenterLon = null;
-    this._radarFrame = 10;
+    this._radarFrame = 0;
     this._radarPlaying = false;
     this._radarSpeed = 1;
     this._radarLayerMrms = true;
     this._radarLayerPolygons = true;
     this._radarLayerLightning = true;
-    this._radarLayerGlm = false;
     this._radarLayerQuakes = false;
     this._radarLayerFires = false;
     this._radarLabelsOnTop = true;
     this._radarShowRings = true;
+    this._noaaBrefTimes = [];
+    this._noaaPcpnTimes = [];
     this._rainViewerFrames = [];
     this._rainViewerHost = "https://tilecache.rainviewer.com";
     this._nwsAlerts = [];
@@ -401,7 +415,7 @@ class PassableWeatherCard extends LitElement {
       show_attribute_selector: true,
       show_condition_effects: ["rain", "snow"],
       radar_mode: "native",
-      basemap: "osm",
+      basemap: "esri_canvas",
       radar_zoom: 9,
       radar_show_mrms: true,
       radar_show_nws_polygons: true,
@@ -415,6 +429,10 @@ class PassableWeatherCard extends LitElement {
       zone_entity: "zone.home",
       ...config,
     };
+
+    if (this.config.basemap === "osm") {
+      this.config.basemap = "esri_canvas";
+    }
 
     this._timeframe = this.config.default_forecast || "daily";
     this._hourlyGroup = Number(this.config.hourly_group_size) || 4;
@@ -618,7 +636,37 @@ class PassableWeatherCard extends LitElement {
     const isUS = isUsCoords(lat, lon);
 
     const tasks = [];
-    if (!isUS) {
+    if (isUS) {
+      tasks.push(
+        fetch("https://opengeo.ncep.noaa.gov/geoserver/conus/conus_bref_qcd/ows?service=WMS&version=1.3.0&request=GetCapabilities")
+          .then((r) => (r.ok ? r.text() : null))
+          .then((xml) => {
+            if (!xml) return;
+            const m = xml.match(/<Dimension name="time"[^>]*>([^<]+)<\/Dimension>/i);
+            const sampled = sampleRecentTimes(m ? m[1] : "", 10);
+            if (sampled.length > 0) {
+              this._noaaBrefTimes = sampled;
+              this._radarFrame = sampled.length - 1;
+            }
+          })
+          .catch(() => {})
+      );
+      if (this._radarLayerMrms) {
+        tasks.push(
+          fetch("https://opengeo.ncep.noaa.gov/geoserver/conus/conus_pcpn_typ/ows?service=WMS&version=1.3.0&request=GetCapabilities")
+            .then((r) => (r.ok ? r.text() : null))
+            .then((xml) => {
+              if (!xml) return;
+              const m = xml.match(/<Dimension name="time"[^>]*>([^<]+)<\/Dimension>/i);
+              const sampled = sampleRecentTimes(m ? m[1] : "", 10);
+              if (sampled.length > 0) {
+                this._noaaPcpnTimes = sampled;
+              }
+            })
+            .catch(() => {})
+        );
+      }
+    } else {
       tasks.push(
         fetch("https://api.rainviewer.com/public/weather-maps.json")
           .then((r) => (r.ok ? r.json() : null))
@@ -1034,7 +1082,10 @@ class PassableWeatherCard extends LitElement {
     this._stopRadarLoop();
     if (!this._modalOpen || this._activeTab !== "radar" || !this._radarPlaying) return;
     const { lat, lon } = this._getHomeCoords();
-    const total = isUsCoords(lat, lon) ? IEM_OFFSETS.length : Math.max(1, this._rainViewerFrames.length);
+    const total = isUsCoords(lat, lon)
+      ? Math.max(1, this._noaaBrefTimes.length)
+      : Math.max(1, this._rainViewerFrames.length);
+    if (total <= 1) return;
     const interval = this._radarSpeed === 2 ? 380 : this._radarSpeed === 0.5 ? 1250 : 720;
     this._radarTimer = setInterval(() => {
       this._radarFrame = (this._radarFrame + 1) % total;
@@ -1336,9 +1387,12 @@ class PassableWeatherCard extends LitElement {
     }
 
     const basemapUrl = (tx, ty) => {
-      const bm = this.config.basemap || "osm";
+      const bm = this.config.basemap || "esri_canvas";
       if (bm === "satellite") {
         return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${zoom}/${ty}/${tx}`;
+      }
+      if (bm === "esri_street") {
+        return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${zoom}/${ty}/${tx}`;
       }
       if (bm === "carto" && this.config.carto_api_key) {
         const style = isDark ? "dark_nolabels" : "voyager_nolabels";
@@ -1347,19 +1401,34 @@ class PassableWeatherCard extends LitElement {
       if (bm === "custom" && this.config.basemap_url) {
         return this.config.basemap_url.replace("{z}", zoom).replace("{x}", tx).replace("{y}", ty);
       }
-      return `https://tile.openstreetmap.org/${zoom}/${tx}/${ty}.png`;
+      // Default: Esri Gray Canvas (auto dark/light, keyless, CORS-safe, HA WebView safe)
+      return isDark
+        ? `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${zoom}/${ty}/${tx}`
+        : `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/${zoom}/${ty}/${tx}`;
     };
 
     const labelsOverlayUrl = (tx, ty) => {
-      if (this.config.basemap !== "carto" || !this.config.carto_api_key || !this._radarLabelsOnTop) return null;
-      const style = isDark ? "dark_only_labels" : "voyager_only_labels";
-      return `https://basemaps.cartocdn.com/rastertiles/${style}/${zoom}/${tx}/${ty}.png?key=${encodeURIComponent(this.config.carto_api_key)}`;
+      if (!this._radarLabelsOnTop) return null;
+      const bm = this.config.basemap || "esri_canvas";
+      if (bm === "carto" && this.config.carto_api_key) {
+        const style = isDark ? "dark_only_labels" : "voyager_only_labels";
+        return `https://basemaps.cartocdn.com/rastertiles/${style}/${zoom}/${tx}/${ty}.png?key=${encodeURIComponent(this.config.carto_api_key)}`;
+      }
+      if (bm === "esri_canvas" || bm === "osm" || bm === "satellite") {
+        return isDark
+          ? `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/${zoom}/${ty}/${tx}`
+          : `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/${zoom}/${ty}/${tx}`;
+      }
+      return null;
     };
 
     const radarTileUrl = (tx, ty) => {
       if (isUS) {
-        const idx = clamp(this._radarFrame, 0, IEM_OFFSETS.length - 1);
-        return `https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913${IEM_OFFSETS[idx]}/${zoom}/${tx}/${ty}.png`;
+        const bbox = tileToBbox3857(tx, ty, zoom);
+        const frameTime = this._noaaBrefTimes.length
+          ? this._noaaBrefTimes[clamp(this._radarFrame, 0, this._noaaBrefTimes.length - 1)]
+          : null;
+        return `https://opengeo.ncep.noaa.gov/geoserver/conus/conus_bref_qcd/ows?service=WMS&version=1.1.1&request=GetMap&layers=conus_bref_qcd&styles=&bbox=${bbox}&width=256&height=256&srs=EPSG:3857&format=image/png&transparent=true${frameTime ? `&time=${encodeURIComponent(frameTime)}` : ""}`;
       }
       const frame = this._rainViewerFrames[clamp(this._radarFrame, 0, Math.max(0, this._rainViewerFrames.length - 1))];
       if (!frame) return null;
@@ -1368,12 +1437,11 @@ class PassableWeatherCard extends LitElement {
 
     const mrmsUrl = (tx, ty) => {
       const bbox = tileToBbox3857(tx, ty, zoom);
-      return `https://opengeo.ncep.noaa.gov/geoserver/mrms/wms?service=WMS&version=1.1.1&request=GetMap&layers=mrms:pcpn_typ&styles=&bbox=${bbox}&width=256&height=256&srs=EPSG:3857&format=image/png&transparent=true`;
-    };
-
-    const glmUrl = (tx, ty) => {
-      const bbox = tileToBbox3857(tx, ty, zoom);
-      return `https://opengeo.ncep.noaa.gov/geoserver/goes/wms?service=WMS&version=1.1.1&request=GetMap&layers=goes:glm_fed&styles=&bbox=${bbox}&width=256&height=256&srs=EPSG:3857&format=image/png&transparent=true`;
+      const pcpnIdx = this._noaaPcpnTimes.length
+        ? clamp(this._radarFrame, 0, this._noaaPcpnTimes.length - 1)
+        : -1;
+      const frameTime = pcpnIdx >= 0 ? this._noaaPcpnTimes[pcpnIdx] : null;
+      return `https://opengeo.ncep.noaa.gov/geoserver/conus/conus_pcpn_typ/ows?service=WMS&version=1.1.1&request=GetMap&layers=conus_pcpn_typ&styles=&bbox=${bbox}&width=256&height=256&srs=EPSG:3857&format=image/png&transparent=true${frameTime ? `&time=${encodeURIComponent(frameTime)}` : ""}`;
     };
 
     const project = (lat, lon) => {
@@ -1385,14 +1453,21 @@ class PassableWeatherCard extends LitElement {
     const metersPerPx = (156543.03392 * Math.cos(toRad(centerLat))) / Math.pow(2, zoom);
     const pxPerMile = 1609.344 / metersPerPx;
     const strikes = this._getBlitzortungStrikes();
-    const totalFrames = isUS ? IEM_OFFSETS.length : Math.max(1, this._rainViewerFrames.length);
+    const totalFrames = isUS
+      ? Math.max(1, this._noaaBrefTimes.length)
+      : Math.max(1, this._rainViewerFrames.length);
+    const currentIdx = clamp(this._radarFrame, 0, totalFrames - 1);
     const timeLabel = isUS
-      ? this._radarFrame === IEM_OFFSETS.length - 1
-        ? "Now"
-        : `-${(IEM_OFFSETS.length - 1 - this._radarFrame) * 5}m`
-      : this._radarFrame === totalFrames - 1
+      ? this._noaaBrefTimes.length
+        ? currentIdx === totalFrames - 1
+          ? "Now"
+          : formatTimeShort(this._noaaBrefTimes[currentIdx])
+        : "Now"
+      : currentIdx === totalFrames - 1
       ? "Now"
-      : `${(this._radarFrame - totalFrames + 1) * 10}m`;
+      : `${(currentIdx - totalFrames + 1) * 10}m`;
+    const onTileError = (e) => { e.target.style.display = "none"; };
+    const onTileLoad = (e) => { e.target.style.display = ""; };
 
     const onPtrDown = (e) => {
       this._draggingRadar = true;
@@ -1442,7 +1517,7 @@ class PassableWeatherCard extends LitElement {
       <div class="radar-tab-wrap">
         <div class="radar-banner">
           <span>${this._getPrecipBannerText()}</span>
-          <span class="pill-chip info">${isUS ? "IEM NEXRAD" : "RainViewer"}</span>
+          <span class="pill-chip info">${isUS ? "NOAA NEXRAD" : "RainViewer"}</span>
         </div>
 
         <div class="layer-pills">
@@ -1452,10 +1527,8 @@ class PassableWeatherCard extends LitElement {
                 <button class="attr-pill ${this._radarLayerPolygons ? "active" : ""}" @click=${() => { this._radarLayerPolygons = !this._radarLayerPolygons; if (this._radarLayerPolygons) this._fetchExternalRadarData(true); }}>NWS Polygons</button>
               `
             : ""}
+          <button class="attr-pill ${this._radarLabelsOnTop ? "active" : ""}" @click=${() => (this._radarLabelsOnTop = !this._radarLabelsOnTop)}>Labels</button>
           <button class="attr-pill ${this._radarLayerLightning ? "active" : ""}" @click=${() => (this._radarLayerLightning = !this._radarLayerLightning)}>Lightning (${strikes.length})</button>
-          ${isUS
-            ? html`<button class="attr-pill ${this._radarLayerGlm ? "active" : ""}" @click=${() => (this._radarLayerGlm = !this._radarLayerGlm)}>Satellite GLM</button>`
-            : ""}
           <button class="attr-pill ${this._radarShowRings ? "active" : ""}" @click=${() => (this._radarShowRings = !this._radarShowRings)}>Rings</button>
           <button class="attr-pill ${this._radarLayerQuakes ? "active" : ""}" @click=${() => { this._radarLayerQuakes = !this._radarLayerQuakes; if (this._radarLayerQuakes) this._fetchExternalRadarData(true); }}>Quakes</button>
           <button class="attr-pill ${this._radarLayerFires ? "active" : ""}" @click=${() => { this._radarLayerFires = !this._radarLayerFires; if (this._radarLayerFires) this._fetchExternalRadarData(true); }}>Wildfires</button>
@@ -1469,25 +1542,25 @@ class PassableWeatherCard extends LitElement {
           @pointerup=${onPtrUp}
           @pointercancel=${onPtrUp}
         >
-          <div class="radar-tile-layer ${isDark && (this.config.basemap || "osm") === "osm" ? "osm-dark-filter" : ""}">
-            ${tiles.map((t) => html`<img class="radar-tile" src="${basemapUrl(t.tx, t.ty)}" style="left:${t.left}px;top:${t.top}px;" alt="" loading="lazy" />`)}
+          <div class="radar-tile-layer">
+            ${tiles.map((t) => html`<img class="radar-tile" src="${basemapUrl(t.tx, t.ty)}" style="left:${t.left}px;top:${t.top}px;" alt="" @error=${onTileError} @load=${onTileLoad} />`)}
           </div>
 
           <div class="radar-tile-layer radar-precip-layer">
             ${tiles.map((t) => {
               const u = radarTileUrl(t.tx, t.ty);
-              return u ? html`<img class="radar-tile" src="${u}" style="left:${t.left}px;top:${t.top}px;" alt="" />` : "";
+              return u ? html`<img class="radar-tile" src="${u}" style="left:${t.left}px;top:${t.top}px;" alt="" @error=${onTileError} @load=${onTileLoad} />` : "";
             })}
             ${isUS && this._radarLayerMrms
-              ? tiles.map((t) => html`<img class="radar-tile" src="${mrmsUrl(t.tx, t.ty)}" style="left:${t.left}px;top:${t.top}px;opacity:0.45;" alt="" />`)
-              : ""}
-            ${isUS && this._radarLayerGlm
-              ? tiles.map((t) => html`<img class="radar-tile" src="${glmUrl(t.tx, t.ty)}" style="left:${t.left}px;top:${t.top}px;opacity:0.65;" alt="" />`)
+              ? tiles.map((t) => html`<img class="radar-tile" src="${mrmsUrl(t.tx, t.ty)}" style="left:${t.left}px;top:${t.top}px;opacity:0.45;" alt="" @error=${onTileError} @load=${onTileLoad} />`)
               : ""}
           </div>
 
-          ${this.config.basemap === "carto" && this.config.carto_api_key && this._radarLabelsOnTop
-            ? html`<div class="radar-tile-layer">${tiles.map((t) => html`<img class="radar-tile" src="${labelsOverlayUrl(t.tx, t.ty)}" style="left:${t.left}px;top:${t.top}px;" alt="" />`)}</div>`
+          ${this._radarLabelsOnTop
+            ? html`<div class="radar-tile-layer">${tiles.map((t) => {
+                const u = labelsOverlayUrl(t.tx, t.ty);
+                return u ? html`<img class="radar-tile" src="${u}" style="left:${t.left}px;top:${t.top}px;" alt="" @error=${onTileError} @load=${onTileLoad} />` : "";
+              })}</div>`
             : ""}
 
           <svg class="radar-overlay-svg" viewBox="0 0 ${viewW} ${viewH}" preserveAspectRatio="xMidYMid slice">
@@ -2978,10 +3051,11 @@ class PassableWeatherCardEditor extends LitElement {
               </label>
               <label class="field-col">
                 <span class="field-label">Basemap</span>
-                <select class="input-select" .value=${c.basemap || "osm"} .configValue=${"basemap"} @change=${this._valueChanged}>
-                  <option value="osm">OpenStreetMap (No Key)</option>
-                  <option value="carto">CARTO (API Key)</option>
+                <select class="input-select" .value=${c.basemap === "osm" ? "esri_canvas" : c.basemap || "esri_canvas"} .configValue=${"basemap"} @change=${this._valueChanged}>
+                  <option value="esri_canvas">Esri Gray Canvas (Auto Dark/Light + Labels)</option>
+                  <option value="esri_street">Esri Street Map</option>
                   <option value="satellite">Esri Satellite</option>
+                  <option value="carto">CARTO (API Key)</option>
                   <option value="custom">Custom URL</option>
                 </select>
               </label>

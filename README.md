@@ -1,7 +1,7 @@
 # Passable Weather Card
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/default)
-[![version](https://img.shields.io/badge/version-v1.0.0-blue.svg)](https://github.com/GBear09/passable-weather-card/releases)
+[![version](https://img.shields.io/badge/version-v1.0.1-blue.svg)](https://github.com/GBear09/passable-weather-card/releases)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 A Material 3 Expressive weather card for Home Assistant aligned with the Passable card design system (`passable-hvac-card`, `passable-vehicle-card`, and `passable-safety-card`). Combines an interactive Daily/Hourly forecast chart, a native NEXRAD/MRMS weather radar with NWS alert polygons & lightning overlays, a dual Sun + Moon astronomy view, and optional Passable ecosystem hooks—all in a single zero-CDN custom card.
@@ -18,7 +18,7 @@ A Material 3 Expressive weather card for Home Assistant aligned with the Passabl
 - **4-Tab Weather Command Center Popup**:
   1. **Forecast & Details**: 6 atmospheric metric tiles (Feels Like, Wind & Compass Bearing, Humidity & Dew Point, Pressure, UV Index bar, Visibility/Clouds/Ozone) plus optional **Home Impact** bindings for **Passable Smart Climate**, **Solar Forecast (Helios/Solcast)**, and **Storm Watch**.
   2. **Radar**:
-     - **Native mode (default)**: Built-in Web Mercator XYZ tile viewport (drag-to-pan, zoom, recenter, range rings) using keyless **OpenStreetMap** tiles (auto dark-filtered in dark themes), optional **CARTO** (with labels on top), **Esri Satellite**, or **custom** tile URLs. Layers include **IEM NEXRAD 5-min mosaic** (11 frames, RainViewer v2 fallback outside the US), **NOAA MRMS Rain/Mix/Snow WMS**, **NOAA GOES GLM satellite lightning WMS**, **NWS Active Alert GeoJSON polygons**, **Blitzortung `geo_location.*` lightning strikes** (age-faded + proximity alert chip), and optional **USGS Earthquakes** & **NIFC Wildfires**. Includes Play/Pause, speed (`0.5x / 1x / 2x`), `-50m → Now` scrubber, and next-hour precipitation arrival banner.
+     - **Native mode (default)**: Built-in Web Mercator XYZ tile viewport (drag-to-pan, zoom, recenter, range rings) using keyless **Esri Dark/Light Gray Canvas** tiles with reference labels composited above precipitation, optional **Esri Street Map**, **Esri Satellite**, **CARTO** (with API key), or **custom** tile URLs. Layers include **NOAA OpenGeo CONUS NEXRAD** (`conus_bref_qcd` WMS-T, RainViewer v2 fallback outside the US), **NOAA Precipitation Type** (`conus_pcpn_typ` Rain/Mix/Snow WMS-T), **NWS Active Alert GeoJSON polygons**, **Blitzortung `geo_location.*` lightning strikes** (age-faded + proximity alert chip), and optional **USGS Earthquakes** & **NIFC Wildfires**. Includes Play/Pause, speed (`0.5x / 1x / 2x`), real-timestamp scrubber, and next-hour precipitation arrival banner.
      - **Embed mode (`radar_mode: "embed"`)**: Mounts `custom:weather-radar-card` inside the popup if installed, falling back gracefully to native radar.
   3. **Sun & Moon**: Pure-JS ephemeris computed from `zone.home` coordinates—dual **Sun + Moon 24h horizon arc** with twilight & Golden Hour bands, daylight delta vs. yesterday, interactive **Sky Compass Rose**, true-terminator **SVG Moon** card (illumination %, lunar age, rise/transit/set, next Full/New Moon countdowns), and an 8-day lunar cycle strip.
   4. **Alerts & Hazards**: Parses single or indexed multi-alert attributes (`title_0`, `severity_0`, `expires_0`, `description_0`, etc.) with live NWS API fallback, plus Storm Watch toggle and Climate Weather Hazard Veto status.
@@ -63,7 +63,7 @@ show_condition_effects:
   - rain
   - snow
 radar_mode: native
-basemap: osm
+basemap: esri_canvas
 radar_show_mrms: true
 radar_show_nws_polygons: true
 radar_show_lightning: true
@@ -113,7 +113,7 @@ radar_embed_config:
 | `show_attribute_selector` | boolean | `true` | Display scrollable metric selector pills |
 | `show_condition_effects` | list | `["rain", "snow"]` | Ambient CSS effects for active precipitation |
 | `radar_mode` | string | `"native"` | `"native"` built-in radar or `"embed"` `custom:weather-radar-card` |
-| `basemap` | string | `"osm"` | `"osm"`, `"carto"`, `"satellite"`, or `"custom"` |
+| `basemap` | string | `"esri_canvas"` | `"esri_canvas"` (auto dark/light + labels), `"esri_street"`, `"satellite"`, `"carto"`, or `"custom"` |
 | `carto_api_key` | string | — | Optional free CARTO API key for labels-on-top Dark Matter/Voyager |
 | `basemap_url` | string | — | Custom `{z}/{x}/{y}` tile URL when `basemap: custom` |
 | `radar_zoom` | number | `9` | Initial radar zoom level (`5`–`12`) |

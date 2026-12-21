@@ -5,6 +5,12 @@ All notable changes to **Passable Weather Card** will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-21
+
+### Fixed
+- **Radar Basemap HTTP 403**: Replaced OpenStreetMap (`tile.openstreetmap.org`, blocked in Home Assistant Companion App / WebView) with keyless **Esri Dark/Light Gray Canvas** (`World_Dark_Gray_Base` / `World_Light_Gray_Base`) + reference labels composited above precipitation. Existing `basemap: osm` configs automatically upgrade to `esri_canvas`.
+- **NOAA Radar WMS-T & Broken Tile Icons**: Switched US radar reflectivity and precipitation-type layers from timed-out IEM / 404 GeoServer paths to live-verified official **NOAA OpenGeo WMS-T** endpoints (`conus_bref_qcd` and `conus_pcpn_typ`), fetching real `GetCapabilities` time dimensions for smooth playback with local timestamps. Removed the 404 `goes:glm_fed` layer and added `@error` hiding so broken image icons never render.
+
 ## [1.0.0] - 2026-12-21
 
 ### Added
