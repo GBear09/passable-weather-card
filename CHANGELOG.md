@@ -5,6 +5,12 @@ All notable changes to **Passable Weather Card** will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-21
+
+### Changed
+- **Larger Chart & Astronomy Typography**: Re-calibrated the forecast chart SVG viewBox (`380×216`) for standard Home Assistant column widths and increased font sizes/weights for temperatures (`15.5px`), day/hour labels (`14.5px`), low/humidity sub-labels (`13.5px`), precipitation `%` & sunrise/sunset markers (`13px`), and Sun/Moon axis & Sky Compass labels (`14px`).
+- **Cleaner Pill Strip**: Hid the native scrollbar track under the horizontal metric selector pills while keeping swipe/scroll active.
+
 ## [1.0.1] - 2026-12-21
 
 ### Fixed

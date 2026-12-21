@@ -1,6 +1,6 @@
 /**
  * Passable Weather Card
- * Version: 1.0.1
+ * Version: 1.0.2
  * GitHub: https://github.com/GBear09/passable-weather-card
  *
  * Material 3 Expressive Home Assistant weather card aligned with the Passable card
@@ -9,7 +9,7 @@
  * astronomy, and optional Passable ecosystem hooks (Smart Climate, Storm Watch, Solar Forecast).
  */
 
-const CARD_VERSION = "1.0.1";
+const CARD_VERSION = "1.0.2";
 
 const LitElement = Object.getPrototypeOf(
   customElements.get("ha-panel-lovelace") ||
@@ -1161,12 +1161,12 @@ class PassableWeatherCard extends LitElement {
     if (!series.length) {
       return html`<div class="empty-msg">Forecast data loading…</div>`;
     }
-    const W = 500;
-    const H = 192;
+    const W = 380;
+    const H = 216;
     const padL = 26;
     const padR = 26;
-    const topY = 48;
-    const botY = 146;
+    const topY = 46;
+    const botY = 152;
     const n = series.length;
     const stepX = n > 1 ? (W - padL - padR) / (n - 1) : 0;
     const xOf = (i) => (n === 1 ? W / 2 : padL + i * stepX);
@@ -1241,7 +1241,7 @@ class PassableWeatherCard extends LitElement {
     const pPath = linePath(primary);
     const sPath = secondary ? linePath(secondary) : "";
     const areaPath = `${pPath} L ${xOf(n - 1).toFixed(1)} ${botY} L ${xOf(0).toFixed(1)} ${botY} Z`;
-    const barW = Math.max(12, Math.min(34, stepX * 0.54));
+    const barW = Math.max(14, Math.min(30, stepX * 0.56));
 
     return html`
       <svg viewBox="0 0 ${W} ${H}" class="forecast-svg" role="img" aria-label="Weather forecast chart">
@@ -1260,19 +1260,19 @@ class PassableWeatherCard extends LitElement {
             ? svg`
               <g>
                 <line x1="${xOf(i)}" y1="${topY - 8}" x2="${xOf(i)}" y2="${botY}" stroke="var(--m3-warn)" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.8"></line>
-                <text x="${xOf(i)}" y="${topY - 12}" text-anchor="middle" font-size="12" font-weight="700" fill="var(--m3-warn)">${s.marker === "sunrise" ? "Rise" : "Set"}</text>
+                <text x="${xOf(i)}" y="${topY - 12}" text-anchor="middle" font-size="13" font-weight="700" fill="var(--m3-warn)">${s.marker === "sunrise" ? "Rise" : "Set"}</text>
               </g>
             `
             : ""
         )}
 
         ${bars.map((v, i) => {
-          const bh = (clamp(v, 0, 100) / 100) * 56;
+          const bh = (clamp(v, 0, 100) / 100) * 52;
           const lbl = barLabel(v, i);
           return svg`
             <g @click=${() => (this._selectedSlot = i)} style="cursor:pointer;">
               ${bh > 0 ? svg`<rect x="${(xOf(i) - barW / 2).toFixed(1)}" y="${(botY - bh).toFixed(1)}" width="${barW}" height="${bh.toFixed(1)}" rx="4" fill="${barColor}" opacity="${i === this._selectedSlot ? "0.42" : "0.22"}"></rect>` : ""}
-              ${lbl ? svg`<text x="${xOf(i)}" y="${(botY - Math.max(bh, 4) - 4).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="600" fill="${barColor}">${lbl}</text>` : ""}
+              ${lbl ? svg`<text x="${xOf(i)}" y="${(botY - Math.max(bh, 4) - 5).toFixed(1)}" text-anchor="middle" font-size="13" font-weight="700" fill="${barColor}">${lbl}</text>` : ""}
             </g>
           `;
         })}
@@ -1296,10 +1296,10 @@ class PassableWeatherCard extends LitElement {
             <g @click=${() => (this._selectedSlot = i)} style="cursor:pointer;">
               <rect x="${cx - Math.max(18, stepX / 2)}" y="0" width="${Math.max(36, stepX)}" height="${H}" fill="transparent"></rect>
               ${isSel ? svg`<line x1="${cx}" y1="${topY - 4}" x2="${cx}" y2="${botY}" stroke="${dotColor}" stroke-width="1.5" opacity="0.45"></line>` : ""}
-              <circle cx="${cx}" cy="${cy}" r="${isSel ? 5.5 : 3.5}" fill="var(--m3-surface-low)" stroke="${dotColor}" stroke-width="2.5"></circle>
-              ${showLbl ? svg`<text x="${cx}" y="${(cy - 10).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="700" fill="var(--m3-on-surface)">${ptText}</text>` : ""}
-              ${showLbl ? svg`<text x="${cx}" y="${H - 24}" text-anchor="middle" font-size="12" font-weight="${isSel ? "800" : "600"}" fill="${isSel ? "var(--m3-on-surface)" : "var(--m3-on-surface-variant)"}">${s.label}</text>` : ""}
-              ${n <= 8 ? svg`<text x="${cx}" y="${H - 7}" text-anchor="middle" font-size="12" fill="var(--m3-on-surface-variant)">${attr === "temperature_and_precipitation" ? (this._timeframe === "daily" ? `${s.low}°` : `${s.hum}%`) : attr === "solar" ? "kWh" : ""}</text>` : ""}
+              <circle cx="${cx}" cy="${cy}" r="${isSel ? 6 : 4.2}" fill="var(--m3-surface-low)" stroke="${dotColor}" stroke-width="2.6"></circle>
+              ${showLbl ? svg`<text x="${cx}" y="${(cy - 12).toFixed(1)}" text-anchor="middle" font-size="15.5" font-weight="800" fill="var(--m3-on-surface)">${ptText}</text>` : ""}
+              ${showLbl ? svg`<text x="${cx}" y="${H - 34}" text-anchor="middle" font-size="14.5" font-weight="${isSel ? "800" : "700"}" fill="${isSel ? "var(--m3-on-surface)" : "var(--m3-on-surface-variant)"}">${s.label}</text>` : ""}
+              ${n <= 8 ? svg`<text x="${cx}" y="${H - 12}" text-anchor="middle" font-size="13.5" font-weight="600" fill="var(--m3-on-surface-variant)">${attr === "temperature_and_precipitation" ? (this._timeframe === "daily" ? `${s.low}°` : `${s.hum}%`) : attr === "solar" ? "kWh" : ""}</text>` : ""}
             </g>
           `;
         })}
@@ -1734,11 +1734,11 @@ class PassableWeatherCard extends LitElement {
             <circle cx="${mx}" cy="${myS}" r="9" fill="#fbbf24" opacity="0.24"></circle>
             <circle cx="${mx}" cy="${myS}" r="5.5" fill="${sunPos.elev >= 0 ? "#fbbf24" : "#818cf8"}" stroke="#fff" stroke-width="1.6"></circle>
             <circle cx="${mx}" cy="${myM}" r="4.5" fill="var(--m3-moon-lit)" stroke="var(--m3-on-surface-variant)" stroke-width="1.2"></circle>
-            <text x="24" y="169" font-size="12" fill="var(--m3-on-surface-variant)">12 AM</text>
-            <text x="137" y="169" text-anchor="middle" font-size="12" fill="var(--m3-on-surface-variant)">6 AM</text>
-            <text x="250" y="169" text-anchor="middle" font-size="12" fill="var(--m3-on-surface-variant)">12 PM</text>
-            <text x="363" y="169" text-anchor="middle" font-size="12" fill="var(--m3-on-surface-variant)">6 PM</text>
-            <text x="476" y="169" text-anchor="end" font-size="12" fill="var(--m3-on-surface-variant)">12 AM</text>
+            <text x="24" y="169" font-size="14" fill="var(--m3-on-surface-variant)">12 AM</text>
+            <text x="137" y="169" text-anchor="middle" font-size="14" fill="var(--m3-on-surface-variant)">6 AM</text>
+            <text x="250" y="169" text-anchor="middle" font-size="14" fill="var(--m3-on-surface-variant)">12 PM</text>
+            <text x="363" y="169" text-anchor="middle" font-size="14" fill="var(--m3-on-surface-variant)">6 PM</text>
+            <text x="476" y="169" text-anchor="end" font-size="14" fill="var(--m3-on-surface-variant)">12 AM</text>
           </svg>
 
           <div class="slider-row">
@@ -1771,10 +1771,10 @@ class PassableWeatherCard extends LitElement {
               <circle cx="75" cy="75" r="54" fill="none" stroke="var(--m3-outline-variant)" stroke-width="1.2"></circle>
               <circle cx="75" cy="75" r="36" fill="none" stroke="var(--m3-outline-variant)" stroke-width="1" stroke-dasharray="3 3"></circle>
               <circle cx="75" cy="75" r="18" fill="none" stroke="var(--m3-outline-variant)" stroke-width="1" stroke-dasharray="3 3"></circle>
-              <text x="75" y="14" text-anchor="middle" font-size="12" font-weight="700" fill="var(--m3-on-surface-variant)">N</text>
-              <text x="140" y="79" text-anchor="middle" font-size="12" font-weight="700" fill="var(--m3-on-surface-variant)">E</text>
-              <text x="75" y="146" text-anchor="middle" font-size="12" font-weight="700" fill="var(--m3-on-surface-variant)">S</text>
-              <text x="10" y="79" text-anchor="middle" font-size="12" font-weight="700" fill="var(--m3-on-surface-variant)">W</text>
+              <text x="75" y="14" text-anchor="middle" font-size="14" font-weight="700" fill="var(--m3-on-surface-variant)">N</text>
+              <text x="140" y="79" text-anchor="middle" font-size="14" font-weight="700" fill="var(--m3-on-surface-variant)">E</text>
+              <text x="75" y="146" text-anchor="middle" font-size="14" font-weight="700" fill="var(--m3-on-surface-variant)">S</text>
+              <text x="10" y="79" text-anchor="middle" font-size="14" font-weight="700" fill="var(--m3-on-surface-variant)">W</text>
               ${sunPos.elev >= 0 ? svg`<circle cx="${scx.toFixed(1)}" cy="${scy.toFixed(1)}" r="7" fill="#fbbf24" stroke="#fff" stroke-width="1.5"></circle>` : ""}
               ${moon.elev >= 0 ? svg`<circle cx="${mcx.toFixed(1)}" cy="${mcy.toFixed(1)}" r="5.5" fill="var(--m3-moon-lit)" stroke="var(--m3-on-surface-variant)" stroke-width="1.2"></circle>` : ""}
             </svg>
@@ -2641,7 +2641,10 @@ class PassableWeatherCard extends LitElement {
         gap: 6px;
         overflow-x: auto;
         padding-bottom: 2px;
-        scrollbar-width: thin;
+        scrollbar-width: none;
+      }
+      .attr-scroll::-webkit-scrollbar {
+        display: none;
       }
       .layer-pills { flex-wrap: wrap; overflow-x: visible; }
       .attr-pill {
