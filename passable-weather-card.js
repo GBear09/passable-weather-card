@@ -1,6 +1,6 @@
 /**
  * Passable Weather Card
- * Version: 1.1.0
+ * Version: 1.1.1
  * GitHub: https://github.com/GBear09/passable-weather-card
  *
  * Material 3 Expressive Home Assistant weather card aligned with the Passable card
@@ -9,7 +9,7 @@
  * astronomy, and optional Passable ecosystem hooks (Smart Climate, Storm Watch, Solar Forecast).
  */
 
-const CARD_VERSION = "1.1.0";
+const CARD_VERSION = "1.1.1";
 
 const LitElement = Object.getPrototypeOf(
   customElements.get("ha-panel-lovelace") ||
@@ -391,6 +391,14 @@ class PassableWeatherCard extends LitElement {
     this._dragStartLat = 0;
     this._dragStartLon = 0;
     this._embedCardEl = null;
+    this._popupTouchStartY = undefined;
+    this._popupTouchStartX = undefined;
+    this._popupTouchCurrentY = undefined;
+    this._popupTouchTarget = null;
+    this._popupTouchDragging = false;
+    this._popupTouchLockedHorizontal = false;
+    this._closeModalTimer = null;
+    this._swipeResetTimer = null;
 
     this._onKeyDown = (ev) => {
       if (ev.key === "Escape" && this._modalOpen) {
@@ -479,6 +487,8 @@ class PassableWeatherCard extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this._onKeyDown);
+    clearTimeout(this._closeModalTimer);
+    clearTimeout(this._swipeResetTimer);
     this._unsubscribeForecasts();
     this._stopRadarLoop();
   }
@@ -1077,9 +1087,124 @@ class PassableWeatherCard extends LitElement {
   }
 
   _closeModal() {
+    clearTimeout(this._closeModalTimer);
+    clearTimeout(this._swipeResetTimer);
+    this._finalizeCloseModal();
+  }
+
+  _finalizeCloseModal() {
     this._modalOpen = false;
     this._stopRadarLoop();
     this._embedCardEl = null;
+  }
+
+  _handlePopupTouchStart(e) {
+    if (!e.touches || e.touches.length !== 1) return;
+    const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+    const blocked = path.some((el) => {
+      if (!el) return false;
+      if (el.tagName === "INPUT" || el.tagName === "SELECT") return true;
+      if (el.classList && (el.classList.contains("radar-viewport") || el.classList.contains("embed-radar-host"))) return true;
+      return false;
+    });
+    if (blocked) return;
+
+    const sheet = e.currentTarget;
+    const scrollArea = sheet.querySelector(".popup-body");
+    if (scrollArea && e.target && scrollArea.contains(e.target) && scrollArea.scrollTop > 0) return;
+
+    clearTimeout(this._swipeResetTimer);
+    this._popupTouchStartY = e.touches[0].clientY;
+    this._popupTouchStartX = e.touches[0].clientX;
+    this._popupTouchCurrentY = this._popupTouchStartY;
+    this._popupTouchTarget = sheet;
+    this._popupTouchDragging = false;
+    this._popupTouchLockedHorizontal = false;
+  }
+
+  _handlePopupTouchMove(e) {
+    if (this._popupTouchStartY === undefined || !this._popupTouchTarget || this._popupTouchLockedHorizontal) return;
+    if (!e.touches || e.touches.length !== 1) return;
+    const sheet = this._popupTouchTarget;
+    const curY = e.touches[0].clientY;
+    const curX = e.touches[0].clientX;
+    const dy = curY - this._popupTouchStartY;
+    const dx = curX - (this._popupTouchStartX ?? curX);
+
+    if (!this._popupTouchDragging) {
+      if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 8) {
+        this._popupTouchLockedHorizontal = true;
+        return;
+      }
+      if (dy > 6) {
+        this._popupTouchDragging = true;
+        sheet.style.animation = "none";
+        sheet.style.transition = "none";
+      } else {
+        return;
+      }
+    }
+
+    if (dy > 0) {
+      if (e.cancelable) e.preventDefault();
+      this._popupTouchCurrentY = curY;
+      sheet.style.transform = `translateY(${dy}px)`;
+      const backdrop = this.shadowRoot?.querySelector(".popup-backdrop");
+      if (backdrop) {
+        backdrop.style.animation = "none";
+        backdrop.style.opacity = String(Math.max(0.2, 1 - dy / 360));
+      }
+    }
+  }
+
+  _handlePopupTouchEnd() {
+    if (this._popupTouchStartY === undefined || !this._popupTouchTarget) return;
+    const sheet = this._popupTouchTarget;
+    const backdrop = this.shadowRoot?.querySelector(".popup-backdrop");
+    const deltaY =
+      this._popupTouchDragging && this._popupTouchCurrentY !== undefined
+        ? this._popupTouchCurrentY - this._popupTouchStartY
+        : 0;
+    const wasDragging = this._popupTouchDragging;
+
+    this._popupTouchStartY = undefined;
+    this._popupTouchStartX = undefined;
+    this._popupTouchCurrentY = undefined;
+    this._popupTouchTarget = null;
+    this._popupTouchDragging = false;
+    this._popupTouchLockedHorizontal = false;
+
+    if (deltaY > 80) {
+      this._fireHaptic("light");
+      sheet.style.transition = "transform 180ms ease-in, opacity 180ms ease-in";
+      sheet.style.transform = "translateY(100%)";
+      sheet.style.opacity = "0";
+      if (backdrop) {
+        backdrop.style.transition = "opacity 180ms ease-in";
+        backdrop.style.opacity = "0";
+      }
+      clearTimeout(this._closeModalTimer);
+      this._closeModalTimer = setTimeout(() => {
+        this._finalizeCloseModal();
+      }, 180);
+    } else if (wasDragging) {
+      sheet.style.transition = "transform 250ms cubic-bezier(0.2, 0, 0, 1)";
+      sheet.style.transform = "translateY(0px)";
+      if (backdrop) {
+        backdrop.style.transition = "opacity 250ms cubic-bezier(0.2, 0, 0, 1)";
+        backdrop.style.opacity = "1";
+      }
+      this._swipeResetTimer = setTimeout(() => {
+        sheet.style.transition = "";
+        sheet.style.transform = "";
+        sheet.style.animation = "";
+        if (backdrop) {
+          backdrop.style.transition = "";
+          backdrop.style.opacity = "";
+          backdrop.style.animation = "";
+        }
+      }, 250);
+    }
   }
 
   _startRadarLoop() {
@@ -1999,8 +2124,22 @@ class PassableWeatherCard extends LitElement {
     const sub = `${tempLabel} · ${meta.label}${attribution ? ` · ${attribution.replace("Powered by ", "")}` : ""}`;
 
     return html`
-      <div class="popup-backdrop" @click=${(e) => { if (e.target.classList.contains("popup-backdrop")) this._closeModal(); }}>
-        <div class="popup-sheet" role="dialog" aria-modal="true" aria-label="Weather Command Center">
+      <div
+        class="popup-backdrop"
+        @click=${(e) => { if (e.target.classList.contains("popup-backdrop")) this._closeModal(); }}
+        @touchmove=${(e) => { if (e.target.classList.contains("popup-backdrop") && e.cancelable) e.preventDefault(); }}
+      >
+        <div
+          class="popup-sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Weather Command Center"
+          @touchstart=${this._handlePopupTouchStart}
+          @touchmove=${this._handlePopupTouchMove}
+          @touchend=${this._handlePopupTouchEnd}
+          @touchcancel=${this._handlePopupTouchEnd}
+        >
+          <div class="drag-handle" aria-hidden="true"></div>
           <div class="popup-header">
             <div class="popup-header-left">
               <button class="icon-circle-btn close-button" aria-label="Close" @click=${() => this._closeModal()}>
@@ -2869,6 +3008,18 @@ class PassableWeatherCard extends LitElement {
       .footer-actions { display: flex; align-items: center; gap: 6px; }
 
       /* Popup Modal */
+      @keyframes ha-popup-backdrop-fade-in {
+        from { opacity: 0; }
+        to { opacity: 1; }
+      }
+      @keyframes ha-popup-dialog-in {
+        from { opacity: 0; transform: scale(0.96) translateY(12px); }
+        to { opacity: 1; transform: scale(1) translateY(0); }
+      }
+      @keyframes ha-popup-sheet-in {
+        from { opacity: 0; transform: translateY(100%); }
+        to { opacity: 1; transform: translateY(0); }
+      }
       .popup-backdrop {
         position: fixed;
         inset: 0;
@@ -2879,6 +3030,9 @@ class PassableWeatherCard extends LitElement {
         align-items: center;
         justify-content: center;
         padding: 16px;
+        overscroll-behavior: contain;
+        animation: ha-popup-backdrop-fade-in var(--m3-effects-fast) forwards;
+        will-change: opacity;
       }
       .popup-sheet {
         width: 100%;
@@ -2891,7 +3045,12 @@ class PassableWeatherCard extends LitElement {
         box-shadow: var(--md-sys-elevation-level3, 0 20px 56px rgba(0, 0, 0, 0.42));
         overflow: hidden;
         color: var(--m3-on-surface);
+        overscroll-behavior: contain;
+        touch-action: pan-y;
+        animation: ha-popup-dialog-in var(--m3-spatial-default) forwards;
+        will-change: transform, opacity;
       }
+      .drag-handle { display: none; }
       .popup-header {
         display: flex;
         align-items: center;
@@ -2943,6 +3102,7 @@ class PassableWeatherCard extends LitElement {
       .popup-body {
         padding: 16px;
         overflow-y: auto;
+        overscroll-behavior: contain;
         display: flex;
         flex-direction: column;
         gap: 14px;
@@ -3064,7 +3224,21 @@ class PassableWeatherCard extends LitElement {
         .tab-full { display: none; }
         .tab-short { display: inline; }
         .popup-backdrop { align-items: flex-end; padding: 0; }
-        .popup-sheet { border-radius: 28px 28px 0 0; max-height: 92vh; }
+        .popup-sheet {
+          border-radius: 28px 28px 0 0;
+          max-height: 92vh;
+          animation: ha-popup-sheet-in var(--m3-spatial-default) forwards;
+        }
+        .drag-handle {
+          display: block;
+          width: 32px;
+          height: 4px;
+          border-radius: var(--m3-radius-full);
+          background: var(--m3-on-surface-variant);
+          opacity: 0.4;
+          margin: 10px auto 0;
+          flex-shrink: 0;
+        }
       }
 
       @media (prefers-reduced-motion: reduce) {

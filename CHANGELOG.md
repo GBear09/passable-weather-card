@@ -5,6 +5,11 @@ All notable changes to **Passable Weather Card** will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-21
+
+### Added
+- **Swipe-Down-to-Close Popup Gesture**: Added Passable-standard swipe-down dismissal with backdrop fade, spring-back threshold (`> 80px`), haptic feedback, mobile `.drag-handle` pill, `overscroll-behavior: contain`, and smooth M3 entrance animations. Gestures safely yield to radar map panning, range sliders, horizontal drags, and scrolled `.popup-body` content.
+
 ## [1.1.0] - 2026-12-21
 
 ### Added
