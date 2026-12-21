@@ -1,0 +1,18 @@
+# Changelog
+
+All notable changes to **Passable Weather Card** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.0.0] - 2026-12-21
+
+### Added
+- **Material 3 Expressive Weather Card**: Local Lit extraction, `<ha-card>` root, M3 surface container hierarchy, expressive spring motion, `getGridOptions()`, `prefers-reduced-motion`, `:focus-visible` focus rings, light/dark theme safety, and collapsible visual UI editor (`PassableWeatherCardEditor`).
+- **Hero Conditions & Alert Chip Parity**: Supports `show_header: false` (default), `show_footer: true` (default), `detail_mode: "popup" | "expand"`, and `alert_layout: "auto" | "strip" | "compact" | "badge"` with container-query corner badge fallback and ambient rain/snow condition effects.
+- **Interactive Forecast Engine**: Native `weather/subscribe_forecast` subscriptions (with attribute sensor fallback), **Daily / Hourly** toggle, **1h / 3h / 4h** hourly grouping, **Chart / List** view toggle, temperature color-threshold gradient, sunrise/sunset markers, clickable slot inspector, and multi-metric pills (**Temp & Precip**, **Wind & Gusts**, **Humidity & Dew**, **UV & Clouds**, **Pressure**, and optional **Solar**).
+- **4-Tab Command Center Popup**: Leading-left `.close-button` inside `.popup-header`, connected 4-tab bar, and keyboard/backdrop dismissal:
+  - **Forecast & Details**: 6 atmospheric telemetry tiles plus optional **Home Impact** cards for Passable Smart Climate (`window_recommendation` + `hazard_veto`), **Solar Forecast** (Solcast/Helios), and **Storm Watch** (with live arm/disarm switch).
+  - **Radar**: Native Web Mercator XYZ tile viewport supporting OSM (auto dark-filtered), optional CARTO (`dark_nolabels` / `voyager_nolabels` + labels on top), Esri Satellite, or custom tile URL; US **IEM NEXRAD 5-min** mosaic (11 frames, RainViewer fallback outside US); toggleable **NOAA MRMS** precipitation type (Rain/Mix/Snow), **NOAA GOES GLM** satellite lightning, **NWS Active Alert GeoJSON Polygons**, **Blitzortung** `geo_location.*` lightning strikes (age-faded + proximity alert chip), and optional **USGS Earthquakes** & **NIFC Wildfires**. Also supports `radar_mode: "embed"` to mount `custom:weather-radar-card`.
+  - **Sun & Moon**: Pure-JS solar/lunar ephemeris with dual Sun + Moon 24h horizon arc, Civil/Nautical/Astronomical twilight & Golden Hour bands, daylight delta vs. yesterday, interactive **Sky Compass Rose**, true-terminator SVG moon phase card with illumination %, lunar age, rise/transit/set times, next Full/New Moon countdowns, and an 8-day lunar cycle strip.
+  - **Alerts & Hazards**: Parses both single and indexed multi-alert attributes (`title_0`, `severity_0`, `expires_0`, `description_0`, etc.) with live NWS API fallback, plus Storm Watch and Climate Hazard Veto status cards.

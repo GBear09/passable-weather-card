@@ -1,0 +1,27 @@
+{
+  "name": "passable-weather-card",
+  "version": "1.0.0",
+  "description": "Material 3 Expressive Home Assistant weather card with interactive Daily/Hourly forecast charts, native NEXRAD/MRMS radar with NWS polygons & lightning overlays, dual Sun/Moon astronomy, and optional ecosystem hooks.",
+  "main": "passable-weather-card.js",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GBear09/passable-weather-card.git"
+  },
+  "keywords": [
+    "home-assistant",
+    "lovelace",
+    "custom-card",
+    "hacs",
+    "weather",
+    "radar",
+    "astronomy",
+    "material-3",
+    "dashboard"
+  ],
+  "author": "GBear09",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/GBear09/passable-weather-card/issues"
+  },
+  "homepage": "https://github.com/GBear09/passable-weather-card#readme"
+}

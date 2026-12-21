@@ -1,0 +1,3061 @@
+/**
+ * Passable Weather Card
+ * Version: 1.0.0
+ * GitHub: https://github.com/GBear09/passable-weather-card
+ *
+ * Material 3 Expressive Home Assistant weather card aligned with the Passable card
+ * design system. Features Daily/Hourly multi-metric forecast charts, native NEXRAD/MRMS
+ * radar with NWS alert polygons & Blitzortung/GOES GLM lightning, dual Sun+Moon astronomy,
+ * and optional Passable ecosystem hooks (Smart Climate, Storm Watch, Solar Forecast).
+ */
+
+const CARD_VERSION = "1.0.0";
+
+const LitElement = Object.getPrototypeOf(
+  customElements.get("ha-panel-lovelace") ||
+    customElements.get("hui-entities-card") ||
+    customElements.get("hui-masonry-view") ||
+    customElements.get("hc-main")
+);
+const html = LitElement.prototype.html;
+const css = LitElement.prototype.css;
+const svg =
+  LitElement.prototype.svg ||
+  ((strings, ...values) => {
+    const result = html(strings, ...values);
+    if (result && typeof result === "object") {
+      return Object.assign({}, result, { _$litType$: 2, type: "svg" });
+    }
+    return result;
+  });
+
+console.info(
+  `%c PASSABLE-WEATHER-CARD %c v${CARD_VERSION} IS LOADED `,
+  "color: white; background: #0284c7; font-weight: bold; padding: 2px 6px; border-radius: 4px 0 0 4px;",
+  "color: #0284c7; background: #e0f2fe; font-weight: bold; padding: 2px 6px; border-radius: 0 4px 4px 0;"
+);
+
+const WEATHER_TABS = [
+  { id: "details", label: "Forecast & Details", short: "Details", icon: "mdi:weather-partly-cloudy" },
+  { id: "radar", label: "Radar", short: "Radar", icon: "mdi:radar" },
+  { id: "horizon", label: "Sun & Moon", short: "Sun/Moon", icon: "mdi:weather-sunset" },
+  { id: "alerts", label: "Alerts", short: "Alerts", icon: "mdi:alert-circle-outline" },
+];
+
+const CONDITION_META = {
+  "clear-night": { label: "Clear", icon: "mdi:weather-night", color: "#c084fc" },
+  cloudy: { label: "Cloudy", icon: "mdi:weather-cloudy", color: "#94a3b8" },
+  fog: { label: "Fog", icon: "mdi:weather-fog", color: "#94a3b8" },
+  hail: { label: "Hail", icon: "mdi:weather-hail", color: "#38bdf8" },
+  lightning: { label: "Lightning", icon: "mdi:weather-lightning", color: "#fbbf24" },
+  "lightning-rainy": { label: "Storms", icon: "mdi:weather-lightning-rainy", color: "#f87171" },
+  partlycloudy: { label: "Partly Cloudy", icon: "mdi:weather-partly-cloudy", color: "#94a3b8" },
+  pouring: { label: "Heavy Rain", icon: "mdi:weather-pouring", color: "#0ea5e9" },
+  rainy: { label: "Rainy", icon: "mdi:weather-rainy", color: "#38bdf8" },
+  snowy: { label: "Snowy", icon: "mdi:weather-snowy", color: "#7dd3fc" },
+  "snowy-rainy": { label: "Wintry Mix", icon: "mdi:weather-snowy-rainy", color: "#e879f9" },
+  sunny: { label: "Sunny", icon: "mdi:weather-sunny", color: "#fbbf24" },
+  windy: { label: "Windy", icon: "mdi:weather-windy", color: "#38bdf8" },
+  "windy-variant": { label: "Windy", icon: "mdi:weather-windy-variant", color: "#38bdf8" },
+  exceptional: { label: "Severe", icon: "mdi:alert-decagram", color: "#f87171" },
+};
+
+const IEM_OFFSETS = [
+  "-m50m", "-m45m", "-m40m", "-m35m", "-m30m", "-m25m", "-m20m", "-m15m", "-m10m", "-m05m", "",
+];
+
+const MOON_PHASE_NAMES = [
+  "New Moon",
+  "Waxing Crescent",
+  "First Quarter",
+  "Waxing Gibbous",
+  "Full Moon",
+  "Waning Gibbous",
+  "Last Quarter",
+  "Waning Crescent",
+];
+
+function clamp(v, min, max) {
+  return Math.max(min, Math.min(max, v));
+}
+
+function toRad(deg) {
+  return (deg * Math.PI) / 180;
+}
+
+function toDeg(rad) {
+  return (rad * 180) / Math.PI;
+}
+
+function bearingToCompass(deg) {
+  if (deg == null || isNaN(Number(deg))) return "";
+  const dirs = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
+  return dirs[Math.round((((Number(deg) % 360) + 360) % 360) / 22.5) % 16];
+}
+
+function haversineMiles(lat1, lon1, lat2, lon2) {
+  const R = 3958.8;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function isUsCoords(lat, lon) {
+  return lat >= 17 && lat <= 72 && lon >= -170 && lon <= -64;
+}
+
+function latLonToTileFloat(lat, lon, zoom) {
+  const n = Math.pow(2, zoom);
+  const x = ((lon + 180) / 360) * n;
+  const latRad = toRad(clamp(lat, -85.0511, 85.0511));
+  const y = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+  return { x, y };
+}
+
+function tileToBbox3857(x, y, z) {
+  const n = Math.pow(2, z);
+  const lonMin = (x / n) * 360 - 180;
+  const lonMax = ((x + 1) / n) * 360 - 180;
+  const latMax = toDeg(Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / n))));
+  const latMin = toDeg(Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 1)) / n))));
+  const toMercX = (lon) => (lon * 20037508.34) / 180;
+  const toMercY = (lat) => {
+    const rad = toRad(clamp(lat, -85.0511, 85.0511));
+    return (Math.log(Math.tan(Math.PI / 4 + rad / 2)) * 20037508.34) / Math.PI;
+  };
+  return `${toMercX(lonMin).toFixed(2)},${toMercY(latMin).toFixed(2)},${toMercX(lonMax).toFixed(2)},${toMercY(latMax).toFixed(2)}`;
+}
+
+function tempColor(tempVal, unit = "°F") {
+  const f = String(unit).includes("C") ? tempVal * 1.8 + 32 : tempVal;
+  if (f <= 32) return "#38bdf8";
+  if (f <= 45) return "#60a5fa";
+  if (f <= 58) return "#34d399";
+  if (f <= 72) return "#fbbf24";
+  return "#f87171";
+}
+
+function formatTimeShort(dateOrIso) {
+  if (!dateOrIso) return "--";
+  const d = dateOrIso instanceof Date ? dateOrIso : new Date(dateOrIso);
+  if (isNaN(d.getTime())) return "--";
+  return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function formatHourShort(dateOrIso) {
+  if (!dateOrIso) return "--";
+  const d = dateOrIso instanceof Date ? dateOrIso : new Date(dateOrIso);
+  if (isNaN(d.getTime())) return "--";
+  return d.toLocaleTimeString([], { hour: "numeric" }).replace(" ", "");
+}
+
+function formatExpiry(dateOrIso) {
+  if (!dateOrIso) return "Until further notice";
+  const d = new Date(dateOrIso);
+  if (isNaN(d.getTime())) return String(dateOrIso);
+  return d.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+// Pure-JS lightweight solar position (NOAA approx.)
+function computeSunPosition(date, lat, lon) {
+  const start = new Date(date.getFullYear(), 0, 0);
+  const diff = date - start;
+  const doy = Math.floor(diff / 86400000);
+  const hour = date.getUTCHours() + date.getUTCMinutes() / 60 + date.getUTCSeconds() / 3600;
+  const gamma = (2 * Math.PI / 365) * (doy - 1 + (hour - 12) / 24);
+  const eqtime =
+    229.18 *
+    (0.000075 +
+      0.001868 * Math.cos(gamma) -
+      0.032077 * Math.sin(gamma) -
+      0.014615 * Math.cos(2 * gamma) -
+      0.040849 * Math.sin(2 * gamma));
+  const decl =
+    0.006918 -
+    0.399912 * Math.cos(gamma) +
+    0.070257 * Math.sin(gamma) -
+    0.006758 * Math.cos(2 * gamma) +
+    0.000907 * Math.sin(2 * gamma) -
+    0.002697 * Math.cos(3 * gamma) +
+    0.00148 * Math.sin(3 * gamma);
+  const timeOffset = eqtime + 4 * lon;
+  const tst = hour * 60 + timeOffset;
+  let ha = tst / 4 - 180;
+  if (ha < -180) ha += 360;
+  const haRad = toRad(ha);
+  const latRad = toRad(lat);
+  const cosZen = clamp(
+    Math.sin(latRad) * Math.sin(decl) + Math.cos(latRad) * Math.cos(decl) * Math.cos(haRad),
+    -1,
+    1
+  );
+  const zen = Math.acos(cosZen);
+  const elev = 90 - toDeg(zen);
+  const cosAz = clamp(
+    (Math.sin(decl) - Math.sin(latRad) * cosZen) / (Math.cos(latRad) * Math.sin(zen) || 1e-6),
+    -1,
+    1
+  );
+  let az = toDeg(Math.acos(cosAz));
+  if (ha > 0) az = 360 - az;
+  return { elev, az, decl };
+}
+
+function computeDaylightMinutes(date, lat, lon) {
+  let mins = 0;
+  const d0 = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0, 0);
+  for (let m = 0; m < 1440; m += 10) {
+    const pos = computeSunPosition(new Date(d0.getTime() + m * 60000), lat, lon);
+    if (pos.elev > -0.833) mins += 10;
+  }
+  return mins;
+}
+
+// Pure-JS lunar phase & approximate position (synodic cycle)
+function computeMoonInfo(date, lat = 42.85, lon = -70.93) {
+  const synodic = 29.53058867;
+  // Reference known New Moon: 2000-01-06T18:14:00Z
+  const ref = Date.UTC(2000, 0, 6, 18, 14, 0);
+  const days = (date.getTime() - ref) / 86400000;
+  const frac = ((days / synodic) % 1 + 1) % 1;
+  const age = frac * synodic;
+  const illum = Math.round((1 - Math.cos(frac * 2 * Math.PI)) * 50);
+  const phaseIndex = Math.floor(((frac + 0.0625) % 1) * 8) % 8;
+  const name = MOON_PHASE_NAMES[phaseIndex];
+
+  const daysToFull = ((0.5 - frac + 1) % 1) * synodic;
+  const daysToNew = ((1.0 - frac + 1) % 1) * synodic;
+  const nextFull = new Date(date.getTime() + daysToFull * 86400000);
+  const nextNew = new Date(date.getTime() + daysToNew * 86400000);
+
+  // Approximate lunar declination & hour angle relative to sun
+  const sun = computeSunPosition(date, lat, lon);
+  const elongationDeg = frac * 360;
+  const moonAz = (sun.az - elongationDeg + 720) % 360;
+  const approxLunarDecl = toRad(21) * Math.sin(toRad(((days / 27.32166) % 1) * 360));
+  const localHourOffset = ((moonAz - 180) * Math.PI) / 180;
+  const latRad = toRad(lat);
+  const moonSinEl =
+    Math.sin(latRad) * Math.sin(approxLunarDecl) +
+    Math.cos(latRad) * Math.cos(approxLunarDecl) * Math.cos(localHourOffset);
+  const moonElev = toDeg(Math.asin(clamp(moonSinEl, -1, 1)));
+
+  return {
+    frac,
+    age,
+    illum,
+    name,
+    nextFull,
+    daysToFull: Math.max(0, Math.round(daysToFull)),
+    nextNew,
+    daysToNew: Math.max(0, Math.round(daysToNew)),
+    az: moonAz,
+    elev: moonElev,
+  };
+}
+
+class PassableWeatherCard extends LitElement {
+  static getConfigElement() {
+    return document.createElement("passable-weather-card-editor");
+  }
+
+  static getStubConfig() {
+    return {
+      entity: "weather.home",
+      show_header: false,
+      show_footer: true,
+      detail_mode: "popup",
+      alert_layout: "auto",
+      default_forecast: "daily",
+      hourly_group_size: 4,
+      forecast_mode: "chart",
+      default_chart_attribute: "temperature_and_precipitation",
+      show_sun_times: true,
+      use_color_thresholds: true,
+      show_attribute_selector: true,
+      show_condition_effects: ["rain", "snow"],
+      radar_mode: "native",
+      basemap: "osm",
+      radar_zoom: 9,
+      radar_show_mrms: true,
+      radar_show_nws_polygons: true,
+      radar_show_lightning: true,
+      lightning_alert_radius: 15,
+      radar_show_earthquakes: false,
+      radar_show_wildfires: false,
+      enable_ecosystem_hooks: true,
+    };
+  }
+
+  static get properties() {
+    return {
+      hass: { type: Object },
+      config: { type: Object },
+      _timeframe: { state: true },
+      _hourlyGroup: { state: true },
+      _viewMode: { state: true },
+      _chartAttr: { state: true },
+      _selectedSlot: { state: true },
+      _expandOpen: { state: true },
+      _modalOpen: { state: true },
+      _activeTab: { state: true },
+      _dailyForecast: { state: true },
+      _hourlyForecast: { state: true },
+      _sunHour: { state: true },
+      _radarZoom: { state: true },
+      _radarCenterLat: { state: true },
+      _radarCenterLon: { state: true },
+      _radarFrame: { state: true },
+      _radarPlaying: { state: true },
+      _radarSpeed: { state: true },
+      _radarLayerMrms: { state: true },
+      _radarLayerPolygons: { state: true },
+      _radarLayerLightning: { state: true },
+      _radarLayerGlm: { state: true },
+      _radarLayerQuakes: { state: true },
+      _radarLayerFires: { state: true },
+      _radarLabelsOnTop: { state: true },
+      _radarShowRings: { state: true },
+      _rainViewerFrames: { state: true },
+      _rainViewerHost: { state: true },
+      _nwsAlerts: { state: true },
+      _quakesData: { state: true },
+      _firesData: { state: true },
+      _expandedAlertIdx: { state: true },
+      _refreshing: { state: true },
+    };
+  }
+
+  constructor() {
+    super();
+    this._timeframe = "daily";
+    this._hourlyGroup = 4;
+    this._viewMode = "chart";
+    this._chartAttr = "temperature_and_precipitation";
+    this._selectedSlot = 0;
+    this._expandOpen = false;
+    this._modalOpen = false;
+    this._activeTab = "details";
+    this._dailyForecast = null;
+    this._hourlyForecast = null;
+    this._sunHour = null;
+    this._radarZoom = 9;
+    this._radarCenterLat = null;
+    this._radarCenterLon = null;
+    this._radarFrame = 10;
+    this._radarPlaying = false;
+    this._radarSpeed = 1;
+    this._radarLayerMrms = true;
+    this._radarLayerPolygons = true;
+    this._radarLayerLightning = true;
+    this._radarLayerGlm = false;
+    this._radarLayerQuakes = false;
+    this._radarLayerFires = false;
+    this._radarLabelsOnTop = true;
+    this._radarShowRings = true;
+    this._rainViewerFrames = [];
+    this._rainViewerHost = "https://tilecache.rainviewer.com";
+    this._nwsAlerts = [];
+    this._quakesData = [];
+    this._firesData = [];
+    this._expandedAlertIdx = 0;
+    this._refreshing = false;
+
+    this._unsubDaily = null;
+    this._unsubHourly = null;
+    this._subscribedEntity = null;
+    this._radarTimer = null;
+    this._lastExternalFetch = 0;
+    this._draggingRadar = false;
+    this._dragStartX = 0;
+    this._dragStartY = 0;
+    this._dragStartLat = 0;
+    this._dragStartLon = 0;
+    this._embedCardEl = null;
+
+    this._onKeyDown = (ev) => {
+      if (ev.key === "Escape" && this._modalOpen) {
+        this._closeModal();
+      }
+    };
+  }
+
+  setConfig(config) {
+    if (!config) {
+      throw new Error("Invalid configuration");
+    }
+    this.config = {
+      show_header: false,
+      show_footer: true,
+      detail_mode: "popup",
+      alert_layout: "auto",
+      default_forecast: "daily",
+      hourly_group_size: 4,
+      forecast_mode: "chart",
+      default_chart_attribute: "temperature_and_precipitation",
+      show_sun_times: true,
+      use_color_thresholds: true,
+      show_attribute_selector: true,
+      show_condition_effects: ["rain", "snow"],
+      radar_mode: "native",
+      basemap: "osm",
+      radar_zoom: 9,
+      radar_show_mrms: true,
+      radar_show_nws_polygons: true,
+      radar_show_lightning: true,
+      lightning_alert_radius: 15,
+      radar_show_earthquakes: false,
+      radar_show_wildfires: false,
+      enable_ecosystem_hooks: true,
+      sun_entity: "sun.sun",
+      moon_entity: "sensor.moon_phase",
+      zone_entity: "zone.home",
+      ...config,
+    };
+
+    this._timeframe = this.config.default_forecast || "daily";
+    this._hourlyGroup = Number(this.config.hourly_group_size) || 4;
+    this._viewMode = this.config.forecast_mode || "chart";
+    this._chartAttr = this.config.default_chart_attribute || "temperature_and_precipitation";
+    this._radarZoom = clamp(Number(this.config.radar_zoom) || 9, 5, 12);
+    this._radarLayerMrms = this.config.radar_show_mrms !== false;
+    this._radarLayerPolygons = this.config.radar_show_nws_polygons !== false;
+    this._radarLayerLightning = this.config.radar_show_lightning !== false;
+    this._radarLayerQuakes = this.config.radar_show_earthquakes === true;
+    this._radarLayerFires = this.config.radar_show_wildfires === true;
+
+    if (this._subscribedEntity && this._subscribedEntity !== this._resolveWeatherEntity()) {
+      this._unsubscribeForecasts();
+      this._subscribeForecasts();
+    }
+  }
+
+  getCardSize() {
+    return 6;
+  }
+
+  getGridOptions() {
+    return {
+      columns: 12,
+      min_columns: 6,
+      rows: "auto",
+      min_rows: 3,
+    };
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    window.addEventListener("keydown", this._onKeyDown);
+    if (this.hass) {
+      this._subscribeForecasts();
+    }
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    window.removeEventListener("keydown", this._onKeyDown);
+    this._unsubscribeForecasts();
+    this._stopRadarLoop();
+  }
+
+  updated(changedProps) {
+    if (changedProps.has("hass") && this.hass) {
+      const entityId = this._resolveWeatherEntity();
+      if (entityId && entityId !== this._subscribedEntity) {
+        this._subscribeForecasts();
+      }
+      if (this._embedCardEl) {
+        this._embedCardEl.hass = this.hass;
+      }
+    }
+    if (this._modalOpen && this._activeTab === "radar" && this.config?.radar_mode === "embed") {
+      this._mountEmbedRadar();
+    }
+  }
+
+  _resolveWeatherEntity() {
+    if (this.config?.entity) return this.config.entity;
+    const states = this.hass?.states || {};
+    if (states["weather.home"]) return "weather.home";
+    return Object.keys(states).find((k) => k.startsWith("weather.")) || null;
+  }
+
+  _resolveAlertsEntity() {
+    if (this.config?.alerts_entity) return this.config.alerts_entity;
+    const states = this.hass?.states || {};
+    if (states["sensor.home_weather_alerts"]) return "sensor.home_weather_alerts";
+    return Object.keys(states).find((k) => k.startsWith("sensor.") && k.includes("weather_alert")) || null;
+  }
+
+  _resolveHourlySensor() {
+    if (this.config?.hourly_forecast_entity) return this.config.hourly_forecast_entity;
+    const states = this.hass?.states || {};
+    if (states["sensor.hourly_weather_forecast_data"]) return "sensor.hourly_weather_forecast_data";
+    return null;
+  }
+
+  _getHomeCoords() {
+    const states = this.hass?.states || {};
+    const zoneId = this.config?.zone_entity || "zone.home";
+    const zone = states[zoneId];
+    if (zone?.attributes?.latitude != null && zone?.attributes?.longitude != null) {
+      return { lat: Number(zone.attributes.latitude), lon: Number(zone.attributes.longitude) };
+    }
+    if (this.hass?.config?.latitude != null && this.hass?.config?.longitude != null) {
+      return { lat: Number(this.hass.config.latitude), lon: Number(this.hass.config.longitude) };
+    }
+    return { lat: 42.8517, lon: -70.9352 };
+  }
+
+  _isDarkMode() {
+    if (this.hass?.themes?.darkMode === true) return true;
+    if (this.hass?.themes?.darkMode === false) return false;
+    return !document.documentElement.classList.contains("light");
+  }
+
+  _getWatchedEntityIds() {
+    const c = this.config || {};
+    const ids = new Set([
+      this._resolveWeatherEntity(),
+      c.temperature_entity,
+      this._resolveAlertsEntity(),
+      this._resolveHourlySensor(),
+      c.sun_entity || "sun.sun",
+      c.moon_entity || "sensor.moon_phase",
+      c.zone_entity || "zone.home",
+      c.window_recommendation_entity || "sensor.passable_climate_window_recommendation",
+      c.hazard_veto_entity || "binary_sensor.passable_climate_weather_hazard_veto",
+      c.storm_watch_active_entity || "binary_sensor.my_home_storm_watch_active",
+      c.storm_watch_switch_entity || "switch.my_home_storm_watch",
+      c.solar_today_entity || "sensor.energy_production_today",
+      c.solar_remaining_entity || "sensor.energy_production_today_remaining",
+      c.solar_tomorrow_entity || "sensor.energy_production_tomorrow",
+      c.solar_reliability_entity || "sensor.helios_forecast_forecast_reliability",
+    ]);
+    for (let i = 1; i <= 7; i++) {
+      ids.add(`sensor.helios_forecast_energy_day_${i}`);
+    }
+    return Array.from(ids).filter(Boolean);
+  }
+
+  shouldUpdate(changedProps) {
+    if (!changedProps.has("hass")) return true;
+    for (const key of changedProps.keys()) {
+      if (key !== "hass") return true;
+    }
+    const oldHass = changedProps.get("hass");
+    if (!oldHass || !this.hass) return true;
+    if (oldHass.themes?.darkMode !== this.hass.themes?.darkMode) return true;
+
+    const watched = this._getWatchedEntityIds();
+    for (const id of watched) {
+      if (oldHass.states[id] !== this.hass.states[id]) return true;
+    }
+    // Check Blitzortung geo_location updates
+    const oldGeoKeys = Object.keys(oldHass.states).filter((k) => k.startsWith("geo_location."));
+    const newGeoKeys = Object.keys(this.hass.states).filter((k) => k.startsWith("geo_location."));
+    if (oldGeoKeys.length !== newGeoKeys.length) return true;
+    for (const k of newGeoKeys) {
+      if (oldHass.states[k] !== this.hass.states[k]) return true;
+    }
+    return false;
+  }
+
+  async _subscribeForecasts() {
+    const entityId = this._resolveWeatherEntity();
+    if (!entityId || !this.hass?.connection) return;
+    this._unsubscribeForecasts();
+    this._subscribedEntity = entityId;
+
+    const trySub = async (type, assign) => {
+      try {
+        const unsub = await this.hass.connection.subscribeMessage(
+          (msg) => {
+            if (Array.isArray(msg?.forecast)) {
+              assign(msg.forecast);
+            }
+          },
+          { type: "weather/subscribe_forecast", entity_id: entityId, forecast_type: type }
+        );
+        return unsub;
+      } catch (_err) {
+        return null;
+      }
+    };
+
+    this._unsubDaily = await trySub("daily", (f) => {
+      this._dailyForecast = f;
+    });
+    this._unsubHourly = await trySub("hourly", (f) => {
+      this._hourlyForecast = f;
+    });
+  }
+
+  _unsubscribeForecasts() {
+    if (typeof this._unsubDaily === "function") {
+      try {
+        this._unsubDaily();
+      } catch (_e) { /* noop */ }
+    }
+    if (typeof this._unsubHourly === "function") {
+      try {
+        this._unsubHourly();
+      } catch (_e) { /* noop */ }
+    }
+    this._unsubDaily = null;
+    this._unsubHourly = null;
+    this._subscribedEntity = null;
+  }
+
+  async _fetchExternalRadarData(force = false) {
+    const now = Date.now();
+    if (!force && now - this._lastExternalFetch < 5 * 60 * 1000) return;
+    this._lastExternalFetch = now;
+    const { lat, lon } = this._getHomeCoords();
+    const isUS = isUsCoords(lat, lon);
+
+    const tasks = [];
+    if (!isUS) {
+      tasks.push(
+        fetch("https://api.rainviewer.com/public/weather-maps.json")
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (data?.radar?.past?.length) {
+              this._rainViewerHost = data.host || "https://tilecache.rainviewer.com";
+              this._rainViewerFrames = data.radar.past.slice(-11);
+              this._radarFrame = this._rainViewerFrames.length - 1;
+            }
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (isUS && (this._radarLayerPolygons || !this._resolveAlertsEntity())) {
+      tasks.push(
+        fetch(`https://api.weather.gov/alerts/active?point=${lat.toFixed(4)},${lon.toFixed(4)}`, {
+          headers: { Accept: "application/geo+json" },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (Array.isArray(data?.features)) {
+              this._nwsAlerts = data.features;
+            }
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (this._radarLayerQuakes) {
+      tasks.push(
+        fetch("https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson")
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (Array.isArray(data?.features)) {
+              this._quakesData = data.features;
+            }
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (this._radarLayerFires) {
+      tasks.push(
+        fetch("https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/WFIGS_Incident_Locations_Current/FeatureServer/0/query?where=1%3D1&outFields=IncidentName,DailyAcres&f=geojson&resultRecordCount=150")
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (Array.isArray(data?.features)) {
+              this._firesData = data.features;
+            }
+          })
+          .catch(() => {})
+      );
+    }
+
+    await Promise.all(tasks);
+  }
+
+  async _mountEmbedRadar() {
+    const host = this.shadowRoot?.querySelector(".embed-radar-host");
+    if (!host) return;
+    if (this._embedCardEl && host.contains(this._embedCardEl)) {
+      this._embedCardEl.hass = this.hass;
+      return;
+    }
+    try {
+      const helpers = await window.loadCardHelpers?.();
+      if (!helpers) return;
+      const cfg = this.config.radar_embed_config || {
+        type: "custom:weather-radar-card",
+        data_source: "NOAA",
+        zoom_level: this.config.radar_zoom || 9,
+        show_marker: true,
+        show_scale: true,
+        show_range: true,
+        show_playback: true,
+        show_zoom: true,
+        show_recenter: true,
+        show_snow: true,
+        markers: [{ entity: this.config.zone_entity || "zone.home" }],
+      };
+      const el = await helpers.createCardElement(cfg);
+      el.hass = this.hass;
+      host.innerHTML = "";
+      host.appendChild(el);
+      this._embedCardEl = el;
+    } catch (_err) {
+      // Fallback handled in template
+    }
+  }
+
+  _getHourlySeriesRaw() {
+    if (Array.isArray(this._hourlyForecast) && this._hourlyForecast.length > 0) {
+      return this._hourlyForecast;
+    }
+    const sensorId = this._resolveHourlySensor();
+    const sensorForecast = sensorId ? this.hass?.states?.[sensorId]?.attributes?.forecast : null;
+    if (Array.isArray(sensorForecast) && sensorForecast.length > 0) {
+      return sensorForecast;
+    }
+    const wObj = this.hass?.states?.[this._resolveWeatherEntity()];
+    return Array.isArray(wObj?.attributes?.forecast) ? wObj.attributes.forecast : [];
+  }
+
+  _getDailySeriesRaw() {
+    if (Array.isArray(this._dailyForecast) && this._dailyForecast.length > 0) {
+      return this._dailyForecast;
+    }
+    // Synthesize 7-day daily summary from hourly forecast if daily subscription unavailable
+    const hourly = this._getHourlySeriesRaw();
+    if (!hourly.length) return [];
+    const byDay = new Map();
+    hourly.forEach((pt) => {
+      const d = new Date(pt.datetime);
+      if (isNaN(d.getTime())) return;
+      const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+      if (!byDay.has(key)) byDay.set(key, []);
+      byDay.get(key).push(pt);
+    });
+    const days = [];
+    for (const [, list] of byDay) {
+      if (days.length >= 7) break;
+      const temps = list.map((x) => Number(x.temperature)).filter((x) => !isNaN(x));
+      const pops = list.map((x) => Number(x.precipitation_probability || 0));
+      const winds = list.map((x) => Number(x.wind_speed || 0));
+      const gusts = list.map((x) => Number(x.wind_gust_speed || x.wind_speed || 0));
+      const hums = list.map((x) => Number(x.humidity || 0));
+      const dews = list.map((x) => Number(x.dew_point || 0));
+      const uvs = list.map((x) => Number(x.uv_index || 0));
+      const clouds = list.map((x) => Number(x.cloud_coverage || 0));
+      const presses = list.map((x) => Number(x.pressure || 0)).filter((x) => x > 0);
+      const mid = list[Math.floor(list.length / 2)] || list[0];
+      days.push({
+        datetime: list[0].datetime,
+        condition: mid.condition || list[0].condition || "partlycloudy",
+        temperature: temps.length ? Math.round(Math.max(...temps)) : null,
+        templow: temps.length ? Math.round(Math.min(...temps)) : null,
+        precipitation_probability: Math.round(Math.max(...pops, 0)),
+        wind_speed: Math.round(winds.reduce((a, b) => a + b, 0) / Math.max(1, winds.length)),
+        wind_gust_speed: Math.round(Math.max(...gusts, 0)),
+        humidity: Math.round(hums.reduce((a, b) => a + b, 0) / Math.max(1, hums.length)),
+        dew_point: Math.round(dews.reduce((a, b) => a + b, 0) / Math.max(1, dews.length)),
+        uv_index: Number(Math.max(...uvs, 0).toFixed(1)),
+        cloud_coverage: Math.round(clouds.reduce((a, b) => a + b, 0) / Math.max(1, clouds.length)),
+        pressure: presses.length ? Number((presses.reduce((a, b) => a + b, 0) / presses.length).toFixed(2)) : null,
+      });
+    }
+    return days;
+  }
+
+  _getSolarDailyMap() {
+    const states = this.hass?.states || {};
+    const vals = [];
+    for (let i = 1; i <= 7; i++) {
+      const s = states[`sensor.helios_forecast_energy_day_${i}`];
+      const v = s ? parseFloat(s.state) : NaN;
+      vals.push(!isNaN(v) ? Number(v.toFixed(1)) : null);
+    }
+    return vals.some((v) => v != null) ? vals : null;
+  }
+
+  _getForecastSeries() {
+    const sun = this.hass?.states?.[this.config.sun_entity || "sun.sun"];
+    const nextRise = sun?.attributes?.next_rising ? new Date(sun.attributes.next_rising) : null;
+    const nextSet = sun?.attributes?.next_setting ? new Date(sun.attributes.next_setting) : null;
+    const solarDays = this._getSolarDailyMap();
+
+    if (this._timeframe === "daily") {
+      return this._getDailySeriesRaw()
+        .slice(0, 7)
+        .map((d, idx) => {
+          const dt = new Date(d.datetime);
+          const lbl = isNaN(dt.getTime()) ? `D${idx + 1}` : dt.toLocaleDateString([], { weekday: "short" });
+          return {
+            label: lbl,
+            datetime: d.datetime,
+            condition: d.condition || "partlycloudy",
+            high: d.temperature != null ? Math.round(d.temperature) : null,
+            low: d.templow != null ? Math.round(d.templow) : (d.temperature != null ? Math.round(d.temperature - 10) : null),
+            val: d.temperature != null ? Math.round(d.temperature) : 0,
+            val2: d.templow != null ? Math.round(d.templow) : 0,
+            pop: Math.round(Number(d.precipitation_probability || 0)),
+            wind: Math.round(Number(d.wind_speed || 0)),
+            gust: Math.round(Number(d.wind_gust_speed || d.wind_speed || 0)),
+            hum: Math.round(Number(d.humidity || 0)),
+            dew: Math.round(Number(d.dew_point || 0)),
+            uv: Number(Number(d.uv_index || 0).toFixed(1)),
+            cloud: Math.round(Number(d.cloud_coverage || 0)),
+            press: d.pressure != null ? Number(Number(d.pressure).toFixed(2)) : null,
+            solar: solarDays ? solarDays[idx] : null,
+            solarUnit: "kWh",
+            marker: null,
+          };
+        });
+    }
+
+    const hourly = this._getHourlySeriesRaw().slice(0, 48);
+    if (!hourly.length) return [];
+    const g = clamp(Number(this._hourlyGroup) || 4, 1, 6);
+    const out = [];
+    for (let i = 0; i < hourly.length && out.length < 12; i += g) {
+      const chunk = hourly.slice(i, i + g);
+      const avg = (fn) => chunk.reduce((s, x) => s + Number(fn(x) || 0), 0) / chunk.length;
+      const dt0 = new Date(chunk[0].datetime);
+      let marker = null;
+      if (this.config.show_sun_times !== false) {
+        for (const p of chunk) {
+          const pd = new Date(p.datetime);
+          if (nextRise && Math.abs(pd.getTime() - nextRise.getTime()) < 3600000 * 0.6) marker = "sunrise";
+          if (nextSet && Math.abs(pd.getTime() - nextSet.getTime()) < 3600000 * 0.6) marker = "sunset";
+        }
+      }
+      out.push({
+        label: formatHourShort(dt0),
+        datetime: chunk[0].datetime,
+        condition: chunk[0].condition || "partlycloudy",
+        high: Math.round(avg((x) => x.temperature)),
+        low: Math.round(avg((x) => x.apparent_temperature ?? x.temperature)),
+        val: Math.round(avg((x) => x.temperature)),
+        val2: Math.round(avg((x) => x.apparent_temperature ?? x.temperature)),
+        pop: Math.round(Math.max(...chunk.map((x) => Number(x.precipitation_probability || 0)))),
+        wind: Math.round(avg((x) => x.wind_speed)),
+        gust: Math.round(Math.max(...chunk.map((x) => Number(x.wind_gust_speed || x.wind_speed || 0)))),
+        hum: Math.round(avg((x) => x.humidity)),
+        dew: Math.round(avg((x) => x.dew_point)),
+        uv: Number(avg((x) => x.uv_index).toFixed(1)),
+        cloud: Math.round(avg((x) => x.cloud_coverage)),
+        press: Number(avg((x) => x.pressure).toFixed(2)),
+        solar: null,
+        solarUnit: "kW",
+        marker,
+      });
+    }
+    return out;
+  }
+
+  _getBlitzortungStrikes() {
+    const states = this.hass?.states || {};
+    const { lat, lon } = this._getHomeCoords();
+    const strikes = [];
+    const now = Date.now();
+    Object.keys(states).forEach((k) => {
+      if (!k.startsWith("geo_location.")) return;
+      const st = states[k];
+      const src = String(st?.attributes?.source || "").toLowerCase();
+      if (!src.includes("blitzortung") && !k.toLowerCase().includes("lightning")) return;
+      const slat = Number(st.attributes.latitude);
+      const slon = Number(st.attributes.longitude);
+      if (isNaN(slat) || isNaN(slon)) return;
+      const pub = st.attributes.publication_date || st.last_updated;
+      const ageMin = pub ? Math.max(0, (now - new Date(pub).getTime()) / 60000) : 0;
+      if (ageMin > 35) return;
+      const dist = haversineMiles(lat, lon, slat, slon);
+      strikes.push({ entityId: k, lat: slat, lon: slon, ageMin, dist });
+    });
+    return strikes.sort((a, b) => a.dist - b.dist);
+  }
+
+  _getParsedAlerts() {
+    const alerts = [];
+    const alertId = this._resolveAlertsEntity();
+    const alertObj = alertId ? this.hass?.states?.[alertId] : null;
+    if (alertObj) {
+      const count = parseInt(alertObj.state, 10) || 0;
+      const attrs = alertObj.attributes || {};
+      for (let i = 0; i < count; i++) {
+        const title = attrs[`title_${i}`] ?? (i === 0 ? attrs.title : null);
+        if (!title) continue;
+        const severity = attrs[`severity_${i}`] ?? attrs.severity ?? "Advisory";
+        const expires = attrs[`expires_${i}`] ?? attrs.expires ?? null;
+        const description = attrs[`description_${i}`] ?? attrs.description ?? "";
+        const sevLower = String(severity).toLowerCase();
+        const tone = sevLower.includes("extreme") || sevLower.includes("severe") || sevLower.includes("warning") || sevLower.includes("moderate")
+          ? "danger"
+          : "warn";
+        alerts.push({ title, short: title.split(" ").slice(0, 2).join(" "), severity, expires, description, tone, rank: tone === "danger" ? 3 : 2 });
+      }
+    } else if (Array.isArray(this._nwsAlerts) && this._nwsAlerts.length > 0) {
+      this._nwsAlerts.forEach((f) => {
+        const p = f.properties || {};
+        const sev = p.severity || "Advisory";
+        const tone = String(sev).toLowerCase().includes("severe") || String(sev).toLowerCase().includes("extreme") || String(sev).toLowerCase().includes("moderate")
+          ? "danger"
+          : "warn";
+        alerts.push({
+          title: p.event || p.headline || "Weather Alert",
+          short: (p.event || "Alert").split(" ").slice(0, 2).join(" "),
+          severity: sev,
+          expires: p.expires || null,
+          description: p.description || "",
+          tone,
+          rank: tone === "danger" ? 3 : 2,
+        });
+      });
+    }
+    return alerts.sort((a, b) => b.rank - a.rank);
+  }
+
+  _getPriorityChips(alerts, strikes, eco) {
+    const chips = [];
+    alerts.forEach((a) => chips.push({ label: a.short, tone: a.tone, rank: a.rank, tab: "alerts" }));
+    const radius = Number(this.config?.lightning_alert_radius) || 15;
+    if (this.config?.radar_show_lightning !== false && strikes.length > 0 && strikes[0].dist <= radius) {
+      chips.push({
+        label: `Lightning ${strikes[0].dist.toFixed(1)} mi`,
+        tone: "danger",
+        rank: 4,
+        tab: "radar",
+      });
+    }
+    if (eco.enabled && eco.stormWatchActive) {
+      chips.push({ label: "Storm Watch", tone: "warn", rank: 2, tab: "alerts" });
+    }
+    if (eco.enabled && eco.hazardVeto && this._getResolvedAlertLayout() === "strip") {
+      chips.push({ label: "Hazard Veto", tone: "info", rank: 1, tab: "details" });
+    }
+    return chips.sort((a, b) => b.rank - a.rank);
+  }
+
+  _getResolvedAlertLayout() {
+    const cfg = this.config?.alert_layout || "auto";
+    if (cfg !== "auto") return cfg;
+    return this.config?.detail_mode === "expand" ? "strip" : "compact";
+  }
+
+  _getEcosystemData() {
+    if (this.config?.enable_ecosystem_hooks === false) return { enabled: false };
+    const s = this.hass?.states || {};
+    const c = this.config || {};
+    const winObj = s[c.window_recommendation_entity || "sensor.passable_climate_window_recommendation"];
+    const vetoObj = s[c.hazard_veto_entity || "binary_sensor.passable_climate_weather_hazard_veto"];
+    const swActiveObj = s[c.storm_watch_active_entity || "binary_sensor.my_home_storm_watch_active"];
+    const swSwitchObj = s[c.storm_watch_switch_entity || "switch.my_home_storm_watch"];
+    const solTodayObj = s[c.solar_today_entity || "sensor.energy_production_today"];
+    const solRemObj = s[c.solar_remaining_entity || "sensor.energy_production_today_remaining"];
+    const solTmrwObj = s[c.solar_tomorrow_entity || "sensor.energy_production_tomorrow"];
+    const solRelObj = s[c.solar_reliability_entity || "sensor.helios_forecast_forecast_reliability"];
+
+    const hasAny = !!(winObj || vetoObj || swActiveObj || swSwitchObj || solTodayObj || solRemObj);
+    const solarToday = solTodayObj ? parseFloat(solTodayObj.state) : NaN;
+    const solarRem = solRemObj ? parseFloat(solRemObj.state) : NaN;
+    const solarTmrw = solTmrwObj ? parseFloat(solTmrwObj.state) : NaN;
+    const solarRel = solRelObj ? parseFloat(solRelObj.state) : NaN;
+    const producedPct = !isNaN(solarToday) && solarToday > 0 && !isNaN(solarRem)
+      ? clamp(((solarToday - solarRem) / solarToday) * 100, 0, 100)
+      : 0;
+
+    return {
+      enabled: hasAny,
+      hasClimate: !!(winObj || vetoObj),
+      windowAdvice: winObj?.state || null,
+      dailyOutlook: winObj?.attributes?.daily_outlook_summary || null,
+      hazardVeto: vetoObj?.state === "on",
+      hazardReason: vetoObj?.attributes?.hazard_reason || winObj?.attributes?.hazard_veto_reason || null,
+      hasStormWatch: !!(swActiveObj || swSwitchObj),
+      stormWatchActive: swActiveObj?.state === "on",
+      stormWatchSwitchId: swSwitchObj?.entity_id || null,
+      stormWatchArmed: swSwitchObj?.state === "on",
+      hasSolar: !isNaN(solarToday) || !isNaN(solarRem),
+      solarToday: !isNaN(solarToday) ? solarToday : null,
+      solarRem: !isNaN(solarRem) ? solarRem : null,
+      solarTmrw: !isNaN(solarTmrw) ? solarTmrw : null,
+      solarRel: !isNaN(solarRel) ? Math.round(solarRel) : null,
+      solarPct: producedPct,
+    };
+  }
+
+  _getPrecipBannerText() {
+    const hourly = this._getHourlySeriesRaw().slice(0, 12);
+    if (!hourly.length) return "Live radar mosaic ready";
+    const firstWet = hourly.findIndex(
+      (h) => Number(h.precipitation_probability || 0) >= 35 || /rain|snow|pour|hail|lightning/.test(String(h.condition || ""))
+    );
+    if (firstWet === 0) {
+      const nextDry = hourly.findIndex(
+        (h, i) => i > 0 && Number(h.precipitation_probability || 0) < 25 && !/rain|snow|pour/.test(String(h.condition || ""))
+      );
+      return nextDry > 0
+        ? `Precipitation nearby · Clearing around ${formatTimeShort(hourly[nextDry].datetime)}`
+        : "Active precipitation in area for the next several hours";
+    }
+    if (firstWet > 0) {
+      return `Dry now · Next precipitation chance around ${formatTimeShort(hourly[firstWet].datetime)} (${Math.round(hourly[firstWet].precipitation_probability || 0)}%)`;
+    }
+    return "Clear & dry expected for the next 12 hours";
+  }
+
+  _openModal(tab = "details") {
+    this._fireHaptic("light");
+    this._activeTab = tab;
+    this._modalOpen = true;
+    if (this._radarCenterLat == null || this._radarCenterLon == null) {
+      const { lat, lon } = this._getHomeCoords();
+      this._radarCenterLat = lat;
+      this._radarCenterLon = lon;
+    }
+    if (tab === "radar" || tab === "alerts") {
+      this._fetchExternalRadarData(false);
+    }
+    if (tab === "radar") {
+      this._radarPlaying = true;
+      this._startRadarLoop();
+    }
+  }
+
+  _closeModal() {
+    this._modalOpen = false;
+    this._stopRadarLoop();
+    this._embedCardEl = null;
+  }
+
+  _startRadarLoop() {
+    this._stopRadarLoop();
+    if (!this._modalOpen || this._activeTab !== "radar" || !this._radarPlaying) return;
+    const { lat, lon } = this._getHomeCoords();
+    const total = isUsCoords(lat, lon) ? IEM_OFFSETS.length : Math.max(1, this._rainViewerFrames.length);
+    const interval = this._radarSpeed === 2 ? 380 : this._radarSpeed === 0.5 ? 1250 : 720;
+    this._radarTimer = setInterval(() => {
+      this._radarFrame = (this._radarFrame + 1) % total;
+    }, interval);
+  }
+
+  _stopRadarLoop() {
+    if (this._radarTimer) {
+      clearInterval(this._radarTimer);
+      this._radarTimer = null;
+    }
+  }
+
+  _toggleStormWatch(entityId) {
+    if (!entityId || !this.hass) return;
+    this._fireHaptic("medium");
+    this.hass.callService("switch", "toggle", { entity_id: entityId });
+  }
+
+  _fireHaptic(style = "light") {
+    const ev = new Event("haptic", { bubbles: true, composed: true });
+    ev.detail = style;
+    this.dispatchEvent(ev);
+  }
+
+  _renderConditionEffects(condition) {
+    const allowed = Array.isArray(this.config?.show_condition_effects)
+      ? this.config.show_condition_effects
+      : [];
+    const showRain = allowed.includes("rain") && /rain|pour|lightning/.test(condition || "");
+    const showSnow = allowed.includes("snow") && /snow/.test(condition || "");
+    if (!showRain && !showSnow) return html``;
+
+    const count = 16;
+    const items = Array.from({ length: count }, (_, i) => i);
+    return html`
+      <div class="effects-layer" aria-hidden="true">
+        ${items.map((i) =>
+          showSnow
+            ? html`<span
+                class="snow-flake"
+                style="left:${(i * 6.3 + 2) % 98}%;width:${3.5 + (i % 3) * 1.6}px;height:${3.5 + (i % 3) * 1.6}px;animation-duration:${2.8 + (i % 4) * 0.65}s;animation-delay:-${(i * 0.37) % 3}s;"
+              ></span>`
+            : html`<span
+                class="rain-drop"
+                style="left:${(i * 6.1 + 1.5) % 99}%;animation-duration:${0.65 + (i % 5) * 0.12}s;animation-delay:-${(i * 0.21) % 1.2}s;"
+              ></span>`
+        )}
+      </div>
+    `;
+  }
+
+  _renderMoonSvg(frac, size = 40) {
+    const r = size / 2 - 2;
+    const cx = size / 2;
+    const cy = size / 2;
+    const f = ((frac % 1) + 1) % 1;
+    const waxing = f <= 0.5;
+    const k = Math.cos(f * Math.PI * 2);
+    const rx = Math.abs(k) * r;
+    const path = waxing
+      ? `M ${cx} ${cy - r} A ${r} ${r} 0 0 1 ${cx} ${cy + r} A ${rx.toFixed(2)} ${r} 0 0 ${k < 0 ? 0 : 1} ${cx} ${cy - r} Z`
+      : `M ${cx} ${cy - r} A ${r} ${r} 0 0 0 ${cx} ${cy + r} A ${rx.toFixed(2)} ${r} 0 0 ${k < 0 ? 1 : 0} ${cx} ${cy - r} Z`;
+    return svg`
+      <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true">
+        <circle cx="${cx}" cy="${cy}" r="${r}" fill="var(--m3-surface-highest)" stroke="var(--m3-outline-variant)" stroke-width="1"></circle>
+        <path d="${path}" fill="var(--m3-moon-lit)"></path>
+      </svg>
+    `;
+  }
+
+  _renderForecastChart(series, tempUnit) {
+    if (!series.length) {
+      return html`<div class="empty-msg">Forecast data loading…</div>`;
+    }
+    const W = 500;
+    const H = 192;
+    const padL = 26;
+    const padR = 26;
+    const topY = 48;
+    const botY = 146;
+    const n = series.length;
+    const stepX = n > 1 ? (W - padL - padR) / (n - 1) : 0;
+    const xOf = (i) => (n === 1 ? W / 2 : padL + i * stepX);
+    const attr = this._chartAttr;
+
+    let primary = series.map((s) => s.val);
+    let secondary = series.map((s) => s.val2);
+    let bars = series.map((s) => s.pop);
+    let unit = "°";
+    let barColor = "var(--m3-cool)";
+    let barLabel = (v) => (v > 0 ? `${v}%` : "");
+    let stops = series
+      .map((s, i) => svg`<stop offset="${(i / Math.max(1, n - 1)) * 100}%" stop-color="${this.config.use_color_thresholds !== false ? tempColor(s.val, tempUnit) : "var(--m3-primary)"}"></stop>`)
+    let areaColor = "var(--m3-primary)";
+
+    if (attr === "wind") {
+      primary = series.map((s) => s.gust);
+      secondary = series.map((s) => s.wind);
+      bars = series.map((s) => Math.min(100, s.wind * 3));
+      unit = "";
+      barLabel = () => "";
+      stops = svg`<stop offset="0%" stop-color="#38bdf8"></stop><stop offset="100%" stop-color="#fbbf24"></stop>`;
+    } else if (attr === "humidity") {
+      primary = series.map((s) => s.hum);
+      secondary = series.map((s) => s.dew);
+      bars = series.map((s) => s.hum);
+      unit = "%";
+      barLabel = () => "";
+      stops = svg`<stop offset="0%" stop-color="#38bdf8"></stop><stop offset="100%" stop-color="#818cf8"></stop>`;
+    } else if (attr === "uv_clouds") {
+      primary = series.map((s) => s.cloud);
+      secondary = null;
+      bars = series.map((s) => Math.min(100, s.uv * 16));
+      unit = "%";
+      barColor = "var(--m3-warn)";
+      barLabel = (_v, idx) => (series[idx].uv > 0 ? `UV ${series[idx].uv}` : "");
+      stops = svg`<stop offset="0%" stop-color="#94a3b8"></stop><stop offset="100%" stop-color="#60a5fa"></stop>`;
+    } else if (attr === "solar") {
+      primary = series.map((s) => s.solar ?? 0);
+      secondary = null;
+      bars = series.map((s) => s.cloud);
+      unit = "";
+      barColor = "#94a3b8";
+      areaColor = "#fbbf24";
+      barLabel = (_v, idx) => (series[idx].cloud >= 65 ? `${series[idx].cloud}%` : "");
+      stops = svg`<stop offset="0%" stop-color="#fbbf24"></stop><stop offset="100%" stop-color="#f97316"></stop>`;
+    } else if (attr === "pressure") {
+      primary = series.map((s) => s.press ?? 29.92);
+      secondary = null;
+      bars = series.map(() => 0);
+      unit = "";
+      barLabel = () => "";
+      stops = svg`<stop offset="0%" stop-color="#a78bfa"></stop><stop offset="100%" stop-color="#38bdf8"></stop>`;
+    }
+
+    const allVals = secondary ? primary.concat(secondary) : primary;
+    let minV = Math.min(...allVals);
+    let maxV = Math.max(...allVals);
+    if (attr === "pressure") {
+      minV -= 0.1;
+      maxV += 0.1;
+    } else if (attr === "solar") {
+      minV = 0;
+      maxV = Math.max(maxV * 1.18, 2.5);
+    } else {
+      minV -= 4;
+      maxV += 4;
+    }
+    const span = Math.max(0.1, maxV - minV);
+    const yOf = (v) => botY - ((v - minV) / span) * (botY - topY);
+    const linePath = (arr) => arr.map((v, i) => `${i === 0 ? "M" : "L"} ${xOf(i).toFixed(1)} ${yOf(v).toFixed(1)}`).join(" ");
+    const pPath = linePath(primary);
+    const sPath = secondary ? linePath(secondary) : "";
+    const areaPath = `${pPath} L ${xOf(n - 1).toFixed(1)} ${botY} L ${xOf(0).toFixed(1)} ${botY} Z`;
+    const barW = Math.max(12, Math.min(34, stepX * 0.54));
+
+    return html`
+      <svg viewBox="0 0 ${W} ${H}" class="forecast-svg" role="img" aria-label="Weather forecast chart">
+        <defs>
+          <linearGradient id="pwcLineGrad" x1="0%" y1="0%" x2="100%" y2="0%">${stops}</linearGradient>
+          <linearGradient id="pwcAreaGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="${areaColor}" stop-opacity="0.22"></stop>
+            <stop offset="100%" stop-color="${areaColor}" stop-opacity="0"></stop>
+          </linearGradient>
+        </defs>
+
+        <line x1="${padL - 8}" y1="${botY}" x2="${W - padR + 8}" y2="${botY}" stroke="var(--m3-outline-variant)" stroke-width="1"></line>
+
+        ${series.map((s, i) =>
+          s.marker
+            ? svg`
+              <g>
+                <line x1="${xOf(i)}" y1="${topY - 8}" x2="${xOf(i)}" y2="${botY}" stroke="var(--m3-warn)" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.8"></line>
+                <text x="${xOf(i)}" y="${topY - 12}" text-anchor="middle" font-size="12" font-weight="700" fill="var(--m3-warn)">${s.marker === "sunrise" ? "Rise" : "Set"}</text>
+              </g>
+            `
+            : ""
+        )}
+
+        ${bars.map((v, i) => {
+          const bh = (clamp(v, 0, 100) / 100) * 56;
+          const lbl = barLabel(v, i);
+          return svg`
+            <g @click=${() => (this._selectedSlot = i)} style="cursor:pointer;">
+              ${bh > 0 ? svg`<rect x="${(xOf(i) - barW / 2).toFixed(1)}" y="${(botY - bh).toFixed(1)}" width="${barW}" height="${bh.toFixed(1)}" rx="4" fill="${barColor}" opacity="${i === this._selectedSlot ? "0.42" : "0.22"}"></rect>` : ""}
+              ${lbl ? svg`<text x="${xOf(i)}" y="${(botY - Math.max(bh, 4) - 4).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="600" fill="${barColor}">${lbl}</text>` : ""}
+            </g>
+          `;
+        })}
+
+        <path d="${areaPath}" fill="url(#pwcAreaGrad)"></path>
+        ${sPath ? svg`<path d="${sPath}" fill="none" stroke="var(--m3-on-surface-variant)" stroke-width="1.6" stroke-dasharray="4 4" opacity="0.65"></path>` : ""}
+        <path d="${pPath}" fill="none" stroke="url(#pwcLineGrad)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path>
+
+        ${series.map((s, i) => {
+          const cx = xOf(i);
+          const cy = yOf(primary[i]);
+          const isSel = i === this._selectedSlot;
+          const showLbl = n <= 8 || i % 2 === 0 || isSel;
+          const ptText = attr === "pressure" ? primary[i].toFixed(1) : `${primary[i]}${unit}`;
+          const dotColor = attr === "temperature_and_precipitation" && this.config.use_color_thresholds !== false
+            ? tempColor(s.val, tempUnit)
+            : attr === "solar"
+            ? "#fbbf24"
+            : "var(--m3-primary)";
+          return svg`
+            <g @click=${() => (this._selectedSlot = i)} style="cursor:pointer;">
+              <rect x="${cx - Math.max(18, stepX / 2)}" y="0" width="${Math.max(36, stepX)}" height="${H}" fill="transparent"></rect>
+              ${isSel ? svg`<line x1="${cx}" y1="${topY - 4}" x2="${cx}" y2="${botY}" stroke="${dotColor}" stroke-width="1.5" opacity="0.45"></line>` : ""}
+              <circle cx="${cx}" cy="${cy}" r="${isSel ? 5.5 : 3.5}" fill="var(--m3-surface-low)" stroke="${dotColor}" stroke-width="2.5"></circle>
+              ${showLbl ? svg`<text x="${cx}" y="${(cy - 10).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="700" fill="var(--m3-on-surface)">${ptText}</text>` : ""}
+              ${showLbl ? svg`<text x="${cx}" y="${H - 24}" text-anchor="middle" font-size="12" font-weight="${isSel ? "800" : "600"}" fill="${isSel ? "var(--m3-on-surface)" : "var(--m3-on-surface-variant)"}">${s.label}</text>` : ""}
+              ${n <= 8 ? svg`<text x="${cx}" y="${H - 7}" text-anchor="middle" font-size="12" fill="var(--m3-on-surface-variant)">${attr === "temperature_and_precipitation" ? (this._timeframe === "daily" ? `${s.low}°` : `${s.hum}%`) : attr === "solar" ? "kWh" : ""}</text>` : ""}
+            </g>
+          `;
+        })}
+      </svg>
+    `;
+  }
+
+  _renderForecastList(series, tempUnit) {
+    if (!series.length) return html`<div class="empty-msg">Forecast data loading…</div>`;
+    const minT = Math.min(...series.map((s) => s.low ?? s.val));
+    const maxT = Math.max(...series.map((s) => s.high ?? s.val));
+    const span = Math.max(1, maxT - minT);
+    return html`
+      <div class="forecast-list">
+        ${series.map((s, idx) => {
+          const left = (((s.low ?? s.val) - minT) / span) * 100;
+          const width = Math.max(12, (((s.high ?? s.val) - (s.low ?? s.val)) / span) * 100);
+          const meta = CONDITION_META[s.condition] || CONDITION_META.partlycloudy;
+          return html`
+            <button
+              class="list-row ${idx === this._selectedSlot ? "selected" : ""}"
+              @click=${() => (this._selectedSlot = idx)}
+            >
+              <span class="list-day">${s.label}</span>
+              <ha-icon .icon=${meta.icon} style="color:${meta.color};--mdc-icon-size:18px;"></ha-icon>
+              <span class="list-pop" style="color:${this._chartAttr === "solar" ? "var(--m3-warn)" : "var(--m3-cool)"};">
+                ${this._chartAttr === "solar" ? (s.solar != null ? `${s.solar}` : "—") : s.pop > 0 ? `${s.pop}%` : "—"}
+              </span>
+              <div class="list-bar-wrap">
+                <span class="list-temp-lo">${s.low}°</span>
+                <div class="list-bar-track">
+                  <div
+                    class="list-bar-fill"
+                    style="left:${left}%;width:${width}%;background:linear-gradient(90deg, ${tempColor(s.low ?? s.val, tempUnit)}, ${tempColor(s.high ?? s.val, tempUnit)});"
+                  ></div>
+                </div>
+                <span class="list-temp-hi">${s.high}°</span>
+              </div>
+            </button>
+          `;
+        })}
+      </div>
+    `;
+  }
+
+  _renderRadarTab() {
+    if (this.config.radar_mode === "embed") {
+      return html`
+        <div class="embed-radar-wrap">
+          <div class="embed-radar-host">
+            <div class="empty-msg">Loading embedded <code>custom:weather-radar-card</code>…</div>
+          </div>
+        </div>
+      `;
+    }
+
+    const { lat: homeLat, lon: homeLon } = this._getHomeCoords();
+    const centerLat = this._radarCenterLat ?? homeLat;
+    const centerLon = this._radarCenterLon ?? homeLon;
+    const isUS = isUsCoords(homeLat, homeLon);
+    const zoom = isUS ? this._radarZoom : Math.min(7, this._radarZoom);
+    const isDark = this._isDarkMode();
+    const tileSize = 256;
+    const viewW = 680;
+    const viewH = 330;
+    const centerTile = latLonToTileFloat(centerLat, centerLon, zoom);
+    const originX = centerTile.x * tileSize - viewW / 2;
+    const originY = centerTile.y * tileSize - viewH / 2;
+
+    const minTX = Math.floor(originX / tileSize);
+    const maxTX = Math.floor((originX + viewW) / tileSize);
+    const minTY = Math.floor(originY / tileSize);
+    const maxTY = Math.floor((originY + viewH) / tileSize);
+    const maxIdx = Math.pow(2, zoom) - 1;
+
+    const tiles = [];
+    for (let tx = minTX; tx <= maxTX; tx++) {
+      for (let ty = minTY; ty <= maxTY; ty++) {
+        if (ty < 0 || ty > maxIdx) continue;
+        const wrappedX = ((tx % (maxIdx + 1)) + (maxIdx + 1)) % (maxIdx + 1);
+        const left = tx * tileSize - originX;
+        const top = ty * tileSize - originY;
+        tiles.push({ tx: wrappedX, ty, left, top, key: `${zoom}-${wrappedX}-${ty}` });
+      }
+    }
+
+    const basemapUrl = (tx, ty) => {
+      const bm = this.config.basemap || "osm";
+      if (bm === "satellite") {
+        return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${zoom}/${ty}/${tx}`;
+      }
+      if (bm === "carto" && this.config.carto_api_key) {
+        const style = isDark ? "dark_nolabels" : "voyager_nolabels";
+        return `https://basemaps.cartocdn.com/rastertiles/${style}/${zoom}/${tx}/${ty}.png?key=${encodeURIComponent(this.config.carto_api_key)}`;
+      }
+      if (bm === "custom" && this.config.basemap_url) {
+        return this.config.basemap_url.replace("{z}", zoom).replace("{x}", tx).replace("{y}", ty);
+      }
+      return `https://tile.openstreetmap.org/${zoom}/${tx}/${ty}.png`;
+    };
+
+    const labelsOverlayUrl = (tx, ty) => {
+      if (this.config.basemap !== "carto" || !this.config.carto_api_key || !this._radarLabelsOnTop) return null;
+      const style = isDark ? "dark_only_labels" : "voyager_only_labels";
+      return `https://basemaps.cartocdn.com/rastertiles/${style}/${zoom}/${tx}/${ty}.png?key=${encodeURIComponent(this.config.carto_api_key)}`;
+    };
+
+    const radarTileUrl = (tx, ty) => {
+      if (isUS) {
+        const idx = clamp(this._radarFrame, 0, IEM_OFFSETS.length - 1);
+        return `https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913${IEM_OFFSETS[idx]}/${zoom}/${tx}/${ty}.png`;
+      }
+      const frame = this._rainViewerFrames[clamp(this._radarFrame, 0, Math.max(0, this._rainViewerFrames.length - 1))];
+      if (!frame) return null;
+      return `${this._rainViewerHost}${frame.path}/256/${zoom}/${tx}/${ty}/2/1_1.png`;
+    };
+
+    const mrmsUrl = (tx, ty) => {
+      const bbox = tileToBbox3857(tx, ty, zoom);
+      return `https://opengeo.ncep.noaa.gov/geoserver/mrms/wms?service=WMS&version=1.1.1&request=GetMap&layers=mrms:pcpn_typ&styles=&bbox=${bbox}&width=256&height=256&srs=EPSG:3857&format=image/png&transparent=true`;
+    };
+
+    const glmUrl = (tx, ty) => {
+      const bbox = tileToBbox3857(tx, ty, zoom);
+      return `https://opengeo.ncep.noaa.gov/geoserver/goes/wms?service=WMS&version=1.1.1&request=GetMap&layers=goes:glm_fed&styles=&bbox=${bbox}&width=256&height=256&srs=EPSG:3857&format=image/png&transparent=true`;
+    };
+
+    const project = (lat, lon) => {
+      const pt = latLonToTileFloat(lat, lon, zoom);
+      return { x: pt.x * tileSize - originX, y: pt.y * tileSize - originY };
+    };
+
+    const homePt = project(homeLat, homeLon);
+    const metersPerPx = (156543.03392 * Math.cos(toRad(centerLat))) / Math.pow(2, zoom);
+    const pxPerMile = 1609.344 / metersPerPx;
+    const strikes = this._getBlitzortungStrikes();
+    const totalFrames = isUS ? IEM_OFFSETS.length : Math.max(1, this._rainViewerFrames.length);
+    const timeLabel = isUS
+      ? this._radarFrame === IEM_OFFSETS.length - 1
+        ? "Now"
+        : `-${(IEM_OFFSETS.length - 1 - this._radarFrame) * 5}m`
+      : this._radarFrame === totalFrames - 1
+      ? "Now"
+      : `${(this._radarFrame - totalFrames + 1) * 10}m`;
+
+    const onPtrDown = (e) => {
+      this._draggingRadar = true;
+      this._dragStartX = e.clientX;
+      this._dragStartY = e.clientY;
+      this._dragStartLat = centerLat;
+      this._dragStartLon = centerLon;
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    };
+    const onPtrMove = (e) => {
+      if (!this._draggingRadar) return;
+      const dx = e.clientX - this._dragStartX;
+      const dy = e.clientY - this._dragStartY;
+      const basePt = latLonToTileFloat(this._dragStartLat, this._dragStartLon, zoom);
+      const n = Math.pow(2, zoom);
+      const nx = basePt.x - dx / tileSize;
+      const ny = basePt.y - dy / tileSize;
+      this._radarCenterLon = (nx / n) * 360 - 180;
+      this._radarCenterLat = clamp(toDeg(Math.atan(Math.sinh(Math.PI * (1 - (2 * ny) / n)))), -80, 80);
+    };
+    const onPtrUp = () => {
+      this._draggingRadar = false;
+    };
+
+    const ringMiles = zoom >= 9 ? [15, 30] : zoom >= 7 ? [30, 60] : [60, 120];
+    const polygonPaths = [];
+    if (this._radarLayerPolygons && this._nwsAlerts.length) {
+      this._nwsAlerts.forEach((f) => {
+        const g = f.geometry;
+        if (!g) return;
+        const polys = g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : [];
+        polys.forEach((poly) => {
+          const ring = poly[0];
+          if (!Array.isArray(ring)) return;
+          const d = ring
+            .map(([lon, lat], idx) => {
+              const p = project(lat, lon);
+              return `${idx === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`;
+            })
+            .join(" ");
+          polygonPaths.push({ d: `${d} Z`, event: f.properties?.event || "Alert" });
+        });
+      });
+    }
+
+    return html`
+      <div class="radar-tab-wrap">
+        <div class="radar-banner">
+          <span>${this._getPrecipBannerText()}</span>
+          <span class="pill-chip info">${isUS ? "IEM NEXRAD" : "RainViewer"}</span>
+        </div>
+
+        <div class="layer-pills">
+          ${isUS
+            ? html`
+                <button class="attr-pill ${this._radarLayerMrms ? "active" : ""}" @click=${() => (this._radarLayerMrms = !this._radarLayerMrms)}>Rain/Mix/Snow</button>
+                <button class="attr-pill ${this._radarLayerPolygons ? "active" : ""}" @click=${() => { this._radarLayerPolygons = !this._radarLayerPolygons; if (this._radarLayerPolygons) this._fetchExternalRadarData(true); }}>NWS Polygons</button>
+              `
+            : ""}
+          <button class="attr-pill ${this._radarLayerLightning ? "active" : ""}" @click=${() => (this._radarLayerLightning = !this._radarLayerLightning)}>Lightning (${strikes.length})</button>
+          ${isUS
+            ? html`<button class="attr-pill ${this._radarLayerGlm ? "active" : ""}" @click=${() => (this._radarLayerGlm = !this._radarLayerGlm)}>Satellite GLM</button>`
+            : ""}
+          <button class="attr-pill ${this._radarShowRings ? "active" : ""}" @click=${() => (this._radarShowRings = !this._radarShowRings)}>Rings</button>
+          <button class="attr-pill ${this._radarLayerQuakes ? "active" : ""}" @click=${() => { this._radarLayerQuakes = !this._radarLayerQuakes; if (this._radarLayerQuakes) this._fetchExternalRadarData(true); }}>Quakes</button>
+          <button class="attr-pill ${this._radarLayerFires ? "active" : ""}" @click=${() => { this._radarLayerFires = !this._radarLayerFires; if (this._radarLayerFires) this._fetchExternalRadarData(true); }}>Wildfires</button>
+        </div>
+
+        <div
+          class="radar-viewport"
+          style="width:100%;max-width:${viewW}px;aspect-ratio:${viewW}/${viewH};"
+          @pointerdown=${onPtrDown}
+          @pointermove=${onPtrMove}
+          @pointerup=${onPtrUp}
+          @pointercancel=${onPtrUp}
+        >
+          <div class="radar-tile-layer ${isDark && (this.config.basemap || "osm") === "osm" ? "osm-dark-filter" : ""}">
+            ${tiles.map((t) => html`<img class="radar-tile" src="${basemapUrl(t.tx, t.ty)}" style="left:${t.left}px;top:${t.top}px;" alt="" loading="lazy" />`)}
+          </div>
+
+          <div class="radar-tile-layer radar-precip-layer">
+            ${tiles.map((t) => {
+              const u = radarTileUrl(t.tx, t.ty);
+              return u ? html`<img class="radar-tile" src="${u}" style="left:${t.left}px;top:${t.top}px;" alt="" />` : "";
+            })}
+            ${isUS && this._radarLayerMrms
+              ? tiles.map((t) => html`<img class="radar-tile" src="${mrmsUrl(t.tx, t.ty)}" style="left:${t.left}px;top:${t.top}px;opacity:0.45;" alt="" />`)
+              : ""}
+            ${isUS && this._radarLayerGlm
+              ? tiles.map((t) => html`<img class="radar-tile" src="${glmUrl(t.tx, t.ty)}" style="left:${t.left}px;top:${t.top}px;opacity:0.65;" alt="" />`)
+              : ""}
+          </div>
+
+          ${this.config.basemap === "carto" && this.config.carto_api_key && this._radarLabelsOnTop
+            ? html`<div class="radar-tile-layer">${tiles.map((t) => html`<img class="radar-tile" src="${labelsOverlayUrl(t.tx, t.ty)}" style="left:${t.left}px;top:${t.top}px;" alt="" />`)}</div>`
+            : ""}
+
+          <svg class="radar-overlay-svg" viewBox="0 0 ${viewW} ${viewH}" preserveAspectRatio="xMidYMid slice">
+            ${this._radarShowRings
+              ? ringMiles.map(
+                  (mi) => svg`
+                    <g>
+                      <circle cx="${homePt.x}" cy="${homePt.y}" r="${(mi * pxPerMile).toFixed(1)}" fill="none" stroke="var(--m3-primary)" stroke-width="1" stroke-dasharray="4 4" opacity="0.45"></circle>
+                      <text x="${homePt.x + 6}" y="${homePt.y - mi * pxPerMile + 14}" font-size="12" font-weight="600" fill="var(--m3-primary)">${mi} mi</text>
+                    </g>
+                  `
+                )
+              : ""}
+
+            ${polygonPaths.map(
+              (p) => svg`<path d="${p.d}" fill="rgba(248,113,113,0.16)" stroke="#f87171" stroke-width="2" stroke-dasharray="6 4" @click=${() => (this._activeTab = "alerts")} style="cursor:pointer;"></path>`
+            )}
+
+            ${this._radarLayerLightning
+              ? strikes.map((st) => {
+                  const pt = project(st.lat, st.lon);
+                  const fill = st.ageMin < 5 ? "#fef08a" : st.ageMin < 15 ? "#fbbf24" : "#f97316";
+                  return svg`<circle cx="${pt.x}" cy="${pt.y}" r="${st.ageMin < 5 ? 5 : 3.5}" fill="${fill}" stroke="#000" stroke-width="0.6" opacity="${st.ageMin < 15 ? 0.95 : 0.6}"></circle>`;
+                })
+              : ""}
+
+            ${this._radarLayerQuakes
+              ? this._quakesData.slice(0, 80).map((q) => {
+                  const coords = q.geometry?.coordinates;
+                  if (!coords) return "";
+                  const pt = project(coords[1], coords[0]);
+                  const mag = Number(q.properties?.mag || 1);
+                  return svg`<circle cx="${pt.x}" cy="${pt.y}" r="${clamp(mag * 2, 3, 12)}" fill="rgba(168,85,247,0.55)" stroke="#fff" stroke-width="1"></circle>`;
+                })
+              : ""}
+
+            ${this._radarLayerFires
+              ? this._firesData.slice(0, 80).map((f) => {
+                  const coords = f.geometry?.coordinates;
+                  if (!coords) return "";
+                  const pt = project(coords[1], coords[0]);
+                  return svg`<circle cx="${pt.x}" cy="${pt.y}" r="5" fill="rgba(249,115,22,0.8)" stroke="#fff" stroke-width="1"></circle>`;
+                })
+              : ""}
+
+            <circle cx="${homePt.x}" cy="${homePt.y}" r="7" fill="#0284c7" stroke="#ffffff" stroke-width="2.5"></circle>
+          </svg>
+
+          <div class="radar-fab-col">
+            <button class="icon-circle-btn" title="Zoom in" @click=${() => (this._radarZoom = clamp(this._radarZoom + 1, 5, 12))}>+</button>
+            <button class="icon-circle-btn" title="Zoom out" @click=${() => (this._radarZoom = clamp(this._radarZoom - 1, 5, 12))}>−</button>
+            <button class="icon-circle-btn" title="Recenter" @click=${() => { this._radarCenterLat = homeLat; this._radarCenterLon = homeLon; this._radarZoom = Number(this.config.radar_zoom) || 9; }}>
+              <ha-icon icon="mdi:crosshairs-gps" style="--mdc-icon-size:16px;"></ha-icon>
+            </button>
+          </div>
+        </div>
+
+        <div class="radar-controls">
+          <button
+            class="pill-chip info"
+            @click=${() => {
+              this._radarPlaying = !this._radarPlaying;
+              if (this._radarPlaying) this._startRadarLoop();
+              else this._stopRadarLoop();
+            }}
+          >
+            ${this._radarPlaying ? "Pause" : "Play"}
+          </button>
+          <button
+            class="pill-chip neutral"
+            @click=${() => {
+              this._radarSpeed = this._radarSpeed === 1 ? 2 : this._radarSpeed === 2 ? 0.5 : 1;
+              if (this._radarPlaying) this._startRadarLoop();
+            }}
+          >
+            ${this._radarSpeed}x
+          </button>
+          <input
+            class="radar-scrubber"
+            type="range"
+            min="0"
+            max="${Math.max(1, totalFrames - 1)}"
+            .value=${String(this._radarFrame)}
+            @input=${(e) => {
+              this._radarPlaying = false;
+              this._stopRadarLoop();
+              this._radarFrame = Number(e.target.value);
+            }}
+          />
+          <span class="mono-sm">${timeLabel}</span>
+        </div>
+
+        <div class="radar-legend">
+          <span><i class="lg-dot" style="background:#22c55e;"></i>Light</span>
+          <span><i class="lg-dot" style="background:#facc15;"></i>Mod</span>
+          <span><i class="lg-dot" style="background:#ef4444;"></i>Heavy</span>
+          <span><i class="lg-dot" style="background:#e879f9;"></i>Mix</span>
+          <span><i class="lg-dot" style="background:#7dd3fc;"></i>Snow</span>
+          <span class="mono-sm" style="margin-left:auto;">z${zoom}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  _renderHorizonTab(eco) {
+    const { lat, lon } = this._getHomeCoords();
+    const now = new Date();
+    const activeHour = this._sunHour ?? now.getHours() + now.getMinutes() / 60;
+    const inspectDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), Math.floor(activeHour), Math.round((activeHour % 1) * 60));
+
+    const sunPos = computeSunPosition(inspectDate, lat, lon);
+    const moon = computeMoonInfo(inspectDate, lat, lon);
+    const sunObj = this.hass?.states?.[this.config.sun_entity || "sun.sun"];
+    const todayMins = computeDaylightMinutes(now, lat, lon);
+    const yestMins = computeDaylightMinutes(new Date(now.getTime() - 86400000), lat, lon);
+    const deltaMins = todayMins - yestMins;
+    const dlHours = Math.floor(todayMins / 60);
+    const dlRem = todayMins % 60;
+
+    // Build 24h Sun & Moon curves
+    const ptsSun = [];
+    const ptsMoon = [];
+    for (let h = 0; h <= 24; h += 0.5) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), Math.floor(h), (h % 1) * 60);
+      const sp = computeSunPosition(d, lat, lon);
+      const mp = computeMoonInfo(d, lat, lon);
+      const x = 24 + (h / 24) * 452;
+      const yS = 112 - (clamp(sp.elev, -60, 75) / 75) * 86;
+      const yM = 112 - (clamp(mp.elev, -60, 75) / 75) * 86;
+      ptsSun.push(`${h === 0 ? "M" : "L"}${x.toFixed(1)},${yS.toFixed(1)}`);
+      ptsMoon.push(`${h === 0 ? "M" : "L"}${x.toFixed(1)},${yM.toFixed(1)}`);
+    }
+    const mx = 24 + (activeHour / 24) * 452;
+    const myS = 112 - (clamp(sunPos.elev, -60, 75) / 75) * 86;
+    const myM = 112 - (clamp(moon.elev, -60, 75) / 75) * 86;
+
+    // Sky Compass polar points
+    const sunR = Math.max(6, ((90 - Math.max(0, sunPos.elev)) / 90) * 52);
+    const sunAng = toRad(sunPos.az - 90);
+    const scx = 75 + Math.cos(sunAng) * sunR;
+    const scy = 75 + Math.sin(sunAng) * sunR;
+    const moonR = Math.max(6, ((90 - Math.max(0, moon.elev)) / 90) * 52);
+    const moonAng = toRad(moon.az - 90);
+    const mcx = 75 + Math.cos(moonAng) * moonR;
+    const mcy = 75 + Math.sin(moonAng) * moonR;
+
+    const cycle = Array.from({ length: 8 }, (_, i) => {
+      const d = new Date(now.getTime() + i * 86400000);
+      const mi = computeMoonInfo(d, lat, lon);
+      return { day: d.toLocaleDateString([], { weekday: "short" }), ...mi };
+    });
+
+    return html`
+      <div class="tab-stack">
+        <div class="inner-tile">
+          <div class="tile-head-row">
+            <span class="tile-head-title">Dual Sun &amp; Moon Horizon</span>
+            <div class="row-actions">
+              <span class="pill-chip warn">${dlHours}h ${String(dlRem).padStart(2, "0")}m (${deltaMins >= 0 ? "+" : ""}${deltaMins}m vs yest)</span>
+              <button class="pill-chip neutral" @click=${() => (this._sunHour = null)}>Now</button>
+            </div>
+          </div>
+
+          <svg viewBox="0 0 500 176" class="forecast-svg">
+            <rect x="20" y="112" width="460" height="14" fill="#38bdf8" opacity="0.10"></rect>
+            <rect x="20" y="126" width="460" height="16" fill="#6366f1" opacity="0.12"></rect>
+            <rect x="20" y="142" width="460" height="20" fill="#1e293b" opacity="0.18"></rect>
+            <line x1="20" y1="112" x2="480" y2="112" stroke="var(--m3-outline-variant)" stroke-width="1.5" stroke-dasharray="4 4"></line>
+            <path d="${ptsMoon.join(" ")}" fill="none" stroke="var(--m3-on-surface-variant)" stroke-width="1.8" stroke-dasharray="4 4" opacity="0.7"></path>
+            <path d="${ptsSun.join(" ")}" fill="none" stroke="#fbbf24" stroke-width="2.6"></path>
+            <circle cx="${mx}" cy="${myS}" r="9" fill="#fbbf24" opacity="0.24"></circle>
+            <circle cx="${mx}" cy="${myS}" r="5.5" fill="${sunPos.elev >= 0 ? "#fbbf24" : "#818cf8"}" stroke="#fff" stroke-width="1.6"></circle>
+            <circle cx="${mx}" cy="${myM}" r="4.5" fill="var(--m3-moon-lit)" stroke="var(--m3-on-surface-variant)" stroke-width="1.2"></circle>
+            <text x="24" y="169" font-size="12" fill="var(--m3-on-surface-variant)">12 AM</text>
+            <text x="137" y="169" text-anchor="middle" font-size="12" fill="var(--m3-on-surface-variant)">6 AM</text>
+            <text x="250" y="169" text-anchor="middle" font-size="12" fill="var(--m3-on-surface-variant)">12 PM</text>
+            <text x="363" y="169" text-anchor="middle" font-size="12" fill="var(--m3-on-surface-variant)">6 PM</text>
+            <text x="476" y="169" text-anchor="end" font-size="12" fill="var(--m3-on-surface-variant)">12 AM</text>
+          </svg>
+
+          <div class="slider-row">
+            <input
+              type="range"
+              min="0"
+              max="23.9"
+              step="0.1"
+              class="radar-scrubber"
+              .value=${String(activeHour)}
+              @input=${(e) => (this._sunHour = Number(e.target.value))}
+            />
+            <span class="mono-sm">${formatTimeShort(inspectDate)} · El ${sunPos.elev.toFixed(1)}°</span>
+          </div>
+
+          ${eco.enabled && eco.hasSolar
+            ? html`
+                <div class="solar-inline-bar">
+                  <span>Solar Today: <strong style="color:var(--m3-warn);">${eco.solarToday?.toFixed(1) ?? "--"} kWh</strong></span>
+                  <span>Remaining: <strong>${eco.solarRem?.toFixed(1) ?? "--"} kWh</strong></span>
+                </div>
+              `
+            : ""}
+        </div>
+
+        <div class="astro-grid">
+          <div class="inner-tile compass-box">
+            <div class="tile-head-title">Sky Compass</div>
+            <svg viewBox="0 0 150 150" class="compass-svg">
+              <circle cx="75" cy="75" r="54" fill="none" stroke="var(--m3-outline-variant)" stroke-width="1.2"></circle>
+              <circle cx="75" cy="75" r="36" fill="none" stroke="var(--m3-outline-variant)" stroke-width="1" stroke-dasharray="3 3"></circle>
+              <circle cx="75" cy="75" r="18" fill="none" stroke="var(--m3-outline-variant)" stroke-width="1" stroke-dasharray="3 3"></circle>
+              <text x="75" y="14" text-anchor="middle" font-size="12" font-weight="700" fill="var(--m3-on-surface-variant)">N</text>
+              <text x="140" y="79" text-anchor="middle" font-size="12" font-weight="700" fill="var(--m3-on-surface-variant)">E</text>
+              <text x="75" y="146" text-anchor="middle" font-size="12" font-weight="700" fill="var(--m3-on-surface-variant)">S</text>
+              <text x="10" y="79" text-anchor="middle" font-size="12" font-weight="700" fill="var(--m3-on-surface-variant)">W</text>
+              ${sunPos.elev >= 0 ? svg`<circle cx="${scx.toFixed(1)}" cy="${scy.toFixed(1)}" r="7" fill="#fbbf24" stroke="#fff" stroke-width="1.5"></circle>` : ""}
+              ${moon.elev >= 0 ? svg`<circle cx="${mcx.toFixed(1)}" cy="${mcy.toFixed(1)}" r="5.5" fill="var(--m3-moon-lit)" stroke="var(--m3-on-surface-variant)" stroke-width="1.2"></circle>` : ""}
+            </svg>
+            <div class="metric-sub">Sun ${Math.round(sunPos.az)}° · Moon ${Math.round(moon.az)}°</div>
+          </div>
+
+          <div class="sun-times-grid">
+            <div class="inner-tile mini-metric"><span class="metric-lbl">Dawn</span><span class="metric-val-sm">${formatTimeShort(sunObj?.attributes?.next_dawn)}</span></div>
+            <div class="inner-tile mini-metric"><span class="metric-lbl">Sunrise</span><span class="metric-val-sm">${formatTimeShort(sunObj?.attributes?.next_rising)}</span></div>
+            <div class="inner-tile mini-metric"><span class="metric-lbl">Solar Noon</span><span class="metric-val-sm">${formatTimeShort(sunObj?.attributes?.next_noon)}</span></div>
+            <div class="inner-tile mini-metric"><span class="metric-lbl">Sunset</span><span class="metric-val-sm">${formatTimeShort(sunObj?.attributes?.next_setting)}</span></div>
+            <div class="inner-tile mini-metric"><span class="metric-lbl">Dusk</span><span class="metric-val-sm">${formatTimeShort(sunObj?.attributes?.next_dusk)}</span></div>
+            <div class="inner-tile mini-metric"><span class="metric-lbl">Daylight</span><span class="metric-val-sm">${dlHours}h ${String(dlRem).padStart(2, "0")}m</span></div>
+          </div>
+        </div>
+
+        <div class="inner-tile">
+          <div class="moon-header">
+            <div class="moon-id">
+              ${this._renderMoonSvg(moon.frac, 46)}
+              <div>
+                <div class="tile-head-title">${moon.name}</div>
+                <div class="metric-sub">${moon.illum}% illuminated · Age ${moon.age.toFixed(1)} / 29.5d</div>
+              </div>
+            </div>
+            <div class="moon-next">
+              <div>Next Full: <strong>${moon.nextFull.toLocaleDateString([], { month: "short", day: "numeric" })}</strong> (${moon.daysToFull}d)</div>
+              <div>Next New: <strong>${moon.nextNew.toLocaleDateString([], { month: "short", day: "numeric" })}</strong> (${moon.daysToNew}d)</div>
+            </div>
+          </div>
+          <div class="moon-strip">
+            ${cycle.map(
+              (m, idx) => html`
+                <div class="moon-day ${idx === 0 ? "today" : ""}">
+                  <span>${m.day}</span>
+                  ${this._renderMoonSvg(m.frac, 26)}
+                  <span class="metric-sub">${m.illum}%</span>
+                </div>
+              `
+            )}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  _renderDetailsTab(wObj, eco, tempUnit) {
+    const a = wObj?.attributes || {};
+    const feels = a.apparent_temperature != null ? `${Math.round(a.apparent_temperature)}°` : "--";
+    const wind = a.wind_speed != null ? Math.round(a.wind_speed) : "--";
+    const gust = a.wind_gust_speed != null ? Math.round(a.wind_gust_speed) : null;
+    const bear = a.wind_bearing != null ? Number(a.wind_bearing) : 0;
+    const hum = a.humidity != null ? `${Math.round(a.humidity)}%` : "--";
+    const dew = a.dew_point != null ? `${Math.round(a.dew_point)}${tempUnit}` : "--";
+    const press = a.pressure != null ? Number(a.pressure).toFixed(2) : "--";
+    const pressUnit = a.pressure_unit || "inHg";
+    const uv = a.uv_index != null ? Number(a.uv_index) : (this._getHourlySeriesRaw()[0]?.uv_index != null ? Number(this._getHourlySeriesRaw()[0].uv_index) : null);
+    const vis = a.visibility != null ? Number(a.visibility).toFixed(1) : "--";
+    const visUnit = a.visibility_unit || "mi";
+    const cloud = a.cloud_coverage != null ? Math.round(Number(a.cloud_coverage)) : "--";
+
+    return html`
+      <div class="tab-stack">
+        <div class="metrics-grid">
+          <div class="inner-tile metric-card">
+            <span class="metric-lbl">Feels Like</span>
+            <span class="metric-val">${feels}</span>
+            <span class="metric-sub">Apparent temperature</span>
+          </div>
+          <div class="inner-tile metric-card">
+            <span class="metric-lbl">Wind &amp; Gusts</span>
+            <div class="wind-val-row">
+              <ha-icon icon="mdi:navigation" style="transform:rotate(${bear}deg);color:var(--m3-cool);--mdc-icon-size:20px;"></ha-icon>
+              <span class="metric-val">${wind} <small>${a.wind_speed_unit || "mph"}</small></span>
+            </div>
+            <span class="metric-sub">${bearingToCompass(bear)} (${Math.round(bear)}°)${gust != null ? ` · G ${gust}` : ""}</span>
+          </div>
+          <div class="inner-tile metric-card">
+            <span class="metric-lbl">Humidity &amp; Dew</span>
+            <span class="metric-val">${hum}</span>
+            <span class="metric-sub">Dew Point ${dew}</span>
+          </div>
+          <div class="inner-tile metric-card">
+            <span class="metric-lbl">Pressure</span>
+            <span class="metric-val">${press} <small>${pressUnit}</small></span>
+            <span class="metric-sub">Barometric</span>
+          </div>
+          <div class="inner-tile metric-card">
+            <span class="metric-lbl">UV Index</span>
+            <span class="metric-val">${uv != null ? uv.toFixed(1) : "--"} <small>${uv == null ? "" : uv >= 6 ? "High" : uv >= 3 ? "Mod" : "Low"}</small></span>
+            <div class="uv-bar-track">
+              <div class="uv-bar-fill" style="width:${uv != null ? clamp(uv * 9, 4, 100) : 0}%;"></div>
+            </div>
+          </div>
+          <div class="inner-tile metric-card">
+            <span class="metric-lbl">Visibility &amp; Sky</span>
+            <span class="metric-val">${vis} <small>${visUnit}</small></span>
+            <span class="metric-sub">Cloud ${cloud}%${a.ozone != null ? ` · ${Math.round(a.ozone)} DU` : ""}</span>
+          </div>
+        </div>
+
+        ${eco.enabled
+          ? html`
+              <div class="section-label">Home Impact</div>
+              <div class="eco-grid">
+                ${eco.hasClimate
+                  ? html`
+                      <div class="inner-tile eco-full">
+                        <div class="tile-head-row">
+                          <div>
+                            <div class="tile-head-title">Passable Smart Climate</div>
+                            <div class="metric-sub">${eco.hazardReason || "Normal comfort conditions"}</div>
+                          </div>
+                          <span class="pill-chip ${eco.hazardVeto ? "warn" : "good"}">${eco.windowAdvice || (eco.hazardVeto ? "Hazard Veto" : "OK")}</span>
+                        </div>
+                        ${eco.dailyOutlook ? html`<div class="eco-outlook">${eco.dailyOutlook}</div>` : ""}
+                      </div>
+                    `
+                  : ""}
+                ${eco.hasSolar
+                  ? html`
+                      <div class="inner-tile metric-card">
+                        <div class="tile-head-row">
+                          <span class="tile-head-title">Solar Forecast</span>
+                          ${eco.solarRel != null ? html`<span class="metric-sub" style="color:var(--m3-warn);font-weight:700;">${eco.solarRel}% rel.</span>` : ""}
+                        </div>
+                        <div class="uv-bar-track"><div class="solar-bar-fill" style="width:${eco.solarPct}%;"></div></div>
+                        <div class="tile-head-row metric-sub">
+                          <span>Today: <strong>${eco.solarToday?.toFixed(1) ?? "--"} kWh</strong>${eco.solarRem != null ? ` (${eco.solarRem.toFixed(1)} left)` : ""}</span>
+                          ${eco.solarTmrw != null ? html`<span>Tmrw: <strong>${eco.solarTmrw.toFixed(1)}</strong></span>` : ""}
+                        </div>
+                      </div>
+                    `
+                  : ""}
+                ${eco.hasStormWatch
+                  ? html`
+                      <div class="inner-tile sw-card">
+                        <div>
+                          <div class="tile-head-title">Storm Watch</div>
+                          <div class="metric-sub">${eco.stormWatchActive ? "Active · Pre-charging" : eco.stormWatchArmed ? "Armed · Standby" : "Disarmed"}</div>
+                        </div>
+                        ${eco.stormWatchSwitchId
+                          ? html`<ha-switch .checked=${eco.stormWatchArmed} @change=${() => this._toggleStormWatch(eco.stormWatchSwitchId)}></ha-switch>`
+                          : ""}
+                      </div>
+                    `
+                  : ""}
+              </div>
+            `
+          : ""}
+      </div>
+    `;
+  }
+
+  _renderAlertsTab(alerts, eco) {
+    return html`
+      <div class="tab-stack">
+        ${alerts.length === 0
+          ? html`
+              <div class="inner-tile all-clear-box">
+                <ha-icon icon="mdi:check-circle-outline" style="color:var(--m3-good);--mdc-icon-size:32px;"></ha-icon>
+                <div class="tile-head-title" style="color:var(--m3-good);">All Clear</div>
+                <div class="metric-sub">No active weather alerts right now.</div>
+              </div>
+            `
+          : alerts.map(
+              (a, i) => html`
+                <div class="inner-tile alert-card ${a.tone}">
+                  <div class="tile-head-row" @click=${() => (this._expandedAlertIdx = this._expandedAlertIdx === i ? -1 : i)} style="cursor:pointer;">
+                    <span class="tile-head-title">${a.title}</span>
+                    <span class="pill-chip ${a.tone}">${a.severity}</span>
+                  </div>
+                  <div class="metric-sub">Expires: ${formatExpiry(a.expires)}</div>
+                  ${this._expandedAlertIdx === i && a.description
+                    ? html`<div class="alert-desc">${a.description}</div>`
+                    : ""}
+                </div>
+              `
+            )}
+
+        ${eco.enabled && (eco.hasStormWatch || eco.hasClimate)
+          ? html`
+              <div class="eco-grid">
+                ${eco.hasStormWatch
+                  ? html`
+                      <div class="inner-tile sw-card">
+                        <div>
+                          <div class="tile-head-title">Storm Watch</div>
+                          <div class="metric-sub">${eco.stormWatchActive ? "Active · Pre-charging" : eco.stormWatchArmed ? "Armed · Standby" : "Disarmed"}</div>
+                        </div>
+                        ${eco.stormWatchSwitchId
+                          ? html`<ha-switch .checked=${eco.stormWatchArmed} @change=${() => this._toggleStormWatch(eco.stormWatchSwitchId)}></ha-switch>`
+                          : ""}
+                      </div>
+                    `
+                  : ""}
+                ${eco.hasClimate
+                  ? html`
+                      <div class="inner-tile sw-card">
+                        <div class="min-w0">
+                          <div class="tile-head-title">Climate Hazard Veto</div>
+                          <div class="metric-sub truncate">${eco.hazardReason || "Clear"}</div>
+                        </div>
+                        <span class="pill-chip ${eco.hazardVeto ? "warn" : "good"}">${eco.hazardVeto ? "On" : "Clear"}</span>
+                      </div>
+                    `
+                  : ""}
+              </div>
+            `
+          : ""}
+      </div>
+    `;
+  }
+
+  _renderModal(wObj, tempLabel, meta, alerts, eco, tempUnit) {
+    if (!this._modalOpen) return html``;
+    const attribution = wObj?.attributes?.attribution || "";
+    const sub = `${tempLabel} · ${meta.label}${attribution ? ` · ${attribution.replace("Powered by ", "")}` : ""}`;
+
+    return html`
+      <div class="popup-backdrop" @click=${(e) => { if (e.target.classList.contains("popup-backdrop")) this._closeModal(); }}>
+        <div class="popup-sheet" role="dialog" aria-modal="true" aria-label="Weather Command Center">
+          <div class="popup-header">
+            <div class="popup-header-left">
+              <button class="icon-circle-btn close-button" aria-label="Close" @click=${() => this._closeModal()}>
+                <ha-icon icon="mdi:close" style="--mdc-icon-size:20px;"></ha-icon>
+              </button>
+              <div class="popup-header-text">
+                <div class="popup-title">${this.config.title || "Home Weather"}</div>
+                <div class="popup-header-sub">${sub}</div>
+              </div>
+            </div>
+            <button
+              class="icon-circle-btn ${this._refreshing ? "spinning" : ""}"
+              aria-label="Refresh"
+              @click=${async () => {
+                this._refreshing = true;
+                await this._fetchExternalRadarData(true);
+                setTimeout(() => (this._refreshing = false), 450);
+              }}
+            >
+              <ha-icon icon="mdi:refresh" style="--mdc-icon-size:18px;"></ha-icon>
+            </button>
+          </div>
+
+          <div class="popup-tabs" role="tablist">
+            ${WEATHER_TABS.map((t) => {
+              const label = t.id === "alerts" && alerts.length > 0 ? `${t.label} (${alerts.length})` : t.label;
+              const short = t.id === "alerts" && alerts.length > 0 ? `${t.short} (${alerts.length})` : t.short;
+              return html`
+                <button
+                  class="popup-tab ${this._activeTab === t.id ? "active" : ""}"
+                  role="tab"
+                  @click=${() => {
+                    this._activeTab = t.id;
+                    if (t.id === "radar") {
+                      this._fetchExternalRadarData(false);
+                      this._radarPlaying = true;
+                      this._startRadarLoop();
+                    } else {
+                      this._stopRadarLoop();
+                    }
+                  }}
+                >
+                  <ha-icon .icon=${t.icon} style="--mdc-icon-size:16px;"></ha-icon>
+                  <span class="tab-full">${label}</span>
+                  <span class="tab-short">${short}</span>
+                </button>
+              `;
+            })}
+          </div>
+
+          <div class="popup-body">
+            ${this._activeTab === "details"
+              ? this._renderDetailsTab(wObj, eco, tempUnit)
+              : this._activeTab === "radar"
+              ? this._renderRadarTab()
+              : this._activeTab === "horizon"
+              ? this._renderHorizonTab(eco)
+              : this._renderAlertsTab(alerts, eco)}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  render() {
+    if (!this.hass || !this.config) return html``;
+
+    const weatherId = this._resolveWeatherEntity();
+    const wObj = weatherId ? this.hass.states[weatherId] : null;
+    if (!wObj) {
+      return html`
+        <ha-card>
+          <div class="empty-msg">Weather entity not found (${weatherId || "none configured"}).</div>
+        </ha-card>
+      `;
+    }
+
+    const attrs = wObj.attributes || {};
+    const tempUnit = attrs.temperature_unit || "°F";
+    const overrideObj = this.config.temperature_entity ? this.hass.states[this.config.temperature_entity] : null;
+    const rawTemp = overrideObj && !isNaN(parseFloat(overrideObj.state))
+      ? parseFloat(overrideObj.state)
+      : attrs.temperature != null
+      ? Number(attrs.temperature)
+      : null;
+    const tempLabel = rawTemp != null ? `${Math.round(rawTemp)}°` : "--";
+    const condition = wObj.state || "partlycloudy";
+    const meta = CONDITION_META[condition] || CONDITION_META.partlycloudy;
+
+    const series = this._getForecastSeries();
+    if (this._selectedSlot >= series.length) this._selectedSlot = 0;
+    const sel = series[this._selectedSlot] || null;
+    const todayHiLo = this._getDailySeriesRaw()[0];
+
+    const alerts = this._getParsedAlerts();
+    const strikes = this._getBlitzortungStrikes();
+    const eco = this._getEcosystemData();
+    const alertLayout = this._getResolvedAlertLayout();
+    const priorityChips = this._getPriorityChips(alerts, strikes, eco);
+
+    const sunObj = this.hass.states[this.config.sun_entity || "sun.sun"];
+    const nextSunLabel = sunObj?.state === "above_horizon"
+      ? `Sunset ${formatTimeShort(sunObj.attributes?.next_setting)}`
+      : `Sunrise ${formatTimeShort(sunObj?.attributes?.next_rising)}`;
+
+    const hasSolarSeries = eco.enabled && !!this._getSolarDailyMap();
+    const windText = attrs.wind_speed != null
+      ? `Wind ${Math.round(attrs.wind_speed)} ${attrs.wind_speed_unit || "mph"} ${bearingToCompass(attrs.wind_bearing)}${attrs.wind_gust_speed != null ? ` (G ${Math.round(attrs.wind_gust_speed)})` : ""}`
+      : "";
+    const humText = attrs.humidity != null ? `${Math.round(attrs.humidity)}%` : "";
+
+    const handleHeroClick = () => {
+      if (this.config.detail_mode === "expand") {
+        this._expandOpen = !this._expandOpen;
+      } else {
+        this._openModal("details");
+      }
+    };
+
+    return html`
+      <ha-card>
+        ${this.config.show_header
+          ? html`
+              <div class="header">
+                <h2 class="title">
+                  <ha-icon icon="mdi:weather-partly-cloudy" style="margin-right:8px;--mdc-icon-size:22px;"></ha-icon>
+                  ${this.config.title || "Weather"}
+                </h2>
+              </div>
+            `
+          : ""}
+
+        <div class="card-body">
+          ${this._renderConditionEffects(condition)}
+
+          <!-- Hero Row -->
+          <div class="hero-row" role="button" tabindex="0" @click=${handleHeroClick} @keydown=${(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleHeroClick(); } }}>
+            <div class="hero-left">
+              <div class="icon-well" style="background:color-mix(in srgb, ${meta.color} 18%, transparent);color:${meta.color};">
+                <ha-icon .icon=${meta.icon} style="--mdc-icon-size:28px;"></ha-icon>
+                ${priorityChips.length > 0
+                  ? html`<span class="icon-corner-badge ${alertLayout === "badge" ? "always" : "narrow-fallback"} ${priorityChips[0].tone}">${priorityChips.length}</span>`
+                  : ""}
+              </div>
+              <div class="hero-text">
+                <div class="unit-title-row">
+                  <span class="unit-title">${meta.label}</span>
+                  ${alertLayout === "compact" && priorityChips.length > 0
+                    ? html`
+                        <button
+                          class="zone-inline-chip compact-inline ${priorityChips[0].tone}"
+                          @click=${(e) => { e.stopPropagation(); this._openModal(priorityChips[0].tab); }}
+                        >${priorityChips[0].label}</button>
+                        ${priorityChips.length > 1
+                          ? html`<button
+                              class="zone-inline-chip compact-inline neutral"
+                              @click=${(e) => { e.stopPropagation(); this._openModal("alerts"); }}
+                            >+${priorityChips.length - 1}</button>`
+                          : ""}
+                      `
+                    : ""}
+                </div>
+                <div class="hero-sub">
+                  ${attrs.apparent_temperature != null ? `Feels ${Math.round(attrs.apparent_temperature)}°` : ""}
+                  ${todayHiLo ? ` · H ${todayHiLo.temperature ?? "--"}° / L ${todayHiLo.templow ?? "--"}°` : ""}
+                </div>
+                <div class="hero-sub">${[windText, humText].filter(Boolean).join(" · ")}</div>
+              </div>
+            </div>
+
+            <div class="hero-right">
+              <div class="hero-temp-col">
+                <span class="hero-temp">${tempLabel}</span>
+                <span class="hero-temp-lbl">${overrideObj ? "Outdoor" : tempUnit}</span>
+              </div>
+              <button
+                class="icon-circle-btn"
+                title="Open Radar & Details"
+                aria-label="Open Radar & Details"
+                @click=${(e) => { e.stopPropagation(); this._openModal("radar"); }}
+              >
+                <ha-icon icon="mdi:radar" style="--mdc-icon-size:18px;"></ha-icon>
+              </button>
+            </div>
+          </div>
+
+          <!-- Strip Alerts (expand mode) -->
+          ${alertLayout === "strip" && priorityChips.length > 0
+            ? html`
+                <div class="unit-alert-strip">
+                  ${priorityChips.map(
+                    (c) => html`
+                      <button class="pill-chip ${c.tone}" @click=${(e) => { e.stopPropagation(); this._openModal(c.tab); }}>${c.label}</button>
+                    `
+                  )}
+                </div>
+              `
+            : ""}
+
+          <!-- Inline Expandable Drawer (expand mode) -->
+          ${this.config.detail_mode === "expand" && this._expandOpen
+            ? html`
+                <div class="expand-drawer">
+                  <div class="expand-grid">
+                    <div class="expand-cell"><span>Visibility</span><strong>${attrs.visibility ?? "--"} ${attrs.visibility_unit || "mi"}</strong></div>
+                    <div class="expand-cell"><span>Pressure</span><strong>${attrs.pressure != null ? Number(attrs.pressure).toFixed(2) : "--"}</strong></div>
+                    <div class="expand-cell"><span>Dew Pt</span><strong>${attrs.dew_point != null ? `${Math.round(attrs.dew_point)}°` : "--"}</strong></div>
+                    <div class="expand-cell"><span>Cloud</span><strong>${attrs.cloud_coverage != null ? `${Math.round(attrs.cloud_coverage)}%` : "--"}</strong></div>
+                  </div>
+                  <div class="expand-actions">
+                    <button class="pill-chip info" @click=${() => this._openModal("details")}>Open Full Command Center</button>
+                  </div>
+                </div>
+              `
+            : ""}
+
+          <!-- Forecast Section -->
+          <div class="forecast-section">
+            <div class="forecast-toolbar">
+              <div class="toolbar-left">
+                <div class="seg-group">
+                  <button class="${this._timeframe === "daily" ? "active" : ""}" @click=${() => { this._timeframe = "daily"; this._selectedSlot = 0; }}>Daily</button>
+                  <button class="${this._timeframe === "hourly" ? "active" : ""}" @click=${() => { this._timeframe = "hourly"; this._selectedSlot = 0; }}>Hourly</button>
+                </div>
+                ${this._timeframe === "hourly"
+                  ? html`
+                      <div class="seg-group">
+                        ${[1, 3, 4].map(
+                          (g) => html`<button class="${this._hourlyGroup === g ? "active" : ""}" @click=${() => { this._hourlyGroup = g; this._selectedSlot = 0; }}>${g}h</button>`
+                        )}
+                      </div>
+                    `
+                  : ""}
+              </div>
+              <div class="seg-group">
+                <button class="${this._viewMode === "chart" ? "active" : ""}" @click=${() => (this._viewMode = "chart")}>Chart</button>
+                <button class="${this._viewMode === "list" ? "active" : ""}" @click=${() => (this._viewMode = "list")}>List</button>
+              </div>
+            </div>
+
+            ${this.config.show_attribute_selector !== false
+              ? html`
+                  <div class="attr-scroll">
+                    <button class="attr-pill ${this._chartAttr === "temperature_and_precipitation" ? "active" : ""}" @click=${() => (this._chartAttr = "temperature_and_precipitation")}>Temp &amp; Precip</button>
+                    <button class="attr-pill ${this._chartAttr === "wind" ? "active" : ""}" @click=${() => (this._chartAttr = "wind")}>Wind &amp; Gusts</button>
+                    <button class="attr-pill ${this._chartAttr === "humidity" ? "active" : ""}" @click=${() => (this._chartAttr = "humidity")}>Humidity &amp; Dew</button>
+                    <button class="attr-pill ${this._chartAttr === "uv_clouds" ? "active" : ""}" @click=${() => (this._chartAttr = "uv_clouds")}>UV &amp; Clouds</button>
+                    <button class="attr-pill ${this._chartAttr === "pressure" ? "active" : ""}" @click=${() => (this._chartAttr = "pressure")}>Pressure</button>
+                    ${hasSolarSeries && this._timeframe === "daily"
+                      ? html`<button class="attr-pill ${this._chartAttr === "solar" ? "active" : ""}" @click=${() => (this._chartAttr = "solar")}>Solar</button>`
+                      : ""}
+                  </div>
+                `
+              : ""}
+
+            ${sel
+              ? html`
+                  <div class="inspector-bar">
+                    <strong>${sel.label}</strong>
+                    ${this._chartAttr === "temperature_and_precipitation"
+                      ? html`<span>${this._timeframe === "daily" ? `H ${sel.high}° / L ${sel.low}°` : `${sel.val}° (Feels ${sel.val2}°)`}</span><span style="color:var(--m3-cool);">Precip ${sel.pop}%</span>`
+                      : this._chartAttr === "wind"
+                      ? html`<span>Wind ${sel.wind}</span><span style="color:var(--m3-warn);">Gusts ${sel.gust}</span>`
+                      : this._chartAttr === "humidity"
+                      ? html`<span style="color:var(--m3-cool);">Hum ${sel.hum}%</span><span>Dew ${sel.dew}°</span>`
+                      : this._chartAttr === "uv_clouds"
+                      ? html`<span style="color:var(--m3-warn);">UV ${sel.uv}</span><span>Clouds ${sel.cloud}%</span>`
+                      : this._chartAttr === "solar"
+                      ? html`<span style="color:var(--m3-warn);">Solar ${sel.solar ?? "--"} kWh</span><span>Clouds ${sel.cloud}%</span>`
+                      : html`<span>${sel.press ?? "--"} ${attrs.pressure_unit || "inHg"}</span><span>${(CONDITION_META[sel.condition] || CONDITION_META.partlycloudy).label}</span>`}
+                  </div>
+                `
+              : ""}
+
+            ${this._viewMode === "list"
+              ? this._renderForecastList(series, tempUnit)
+              : this._renderForecastChart(series, tempUnit)}
+          </div>
+
+          ${this.config.show_footer !== false
+            ? html`
+                <div class="footer-strip">
+                  <div class="footer-meta">
+                    <span>${nextSunLabel}</span>
+                    ${attrs.dew_point != null ? html`<span>Dew ${Math.round(attrs.dew_point)}°</span>` : ""}
+                    ${attrs.pressure != null ? html`<span>${Number(attrs.pressure).toFixed(2)} ${attrs.pressure_unit || "inHg"}</span>` : ""}
+                    ${eco.enabled && eco.solarRem != null
+                      ? html`<span style="color:var(--m3-warn);font-weight:700;">Solar ${eco.solarRem.toFixed(1)} kWh</span>`
+                      : ""}
+                  </div>
+                  <div class="footer-actions">
+                    <button class="pill-chip info" @click=${() => this._openModal("radar")}>Radar</button>
+                    <button class="pill-chip neutral" @click=${() => this._openModal("horizon")}>Sun &amp; Moon</button>
+                  </div>
+                </div>
+              `
+            : ""}
+        </div>
+      </ha-card>
+
+      ${this._renderModal(wObj, tempLabel, meta, alerts, eco, tempUnit)}
+    `;
+  }
+
+  static get styles() {
+    return css`
+      :host {
+        display: block;
+        font-family: var(--ha-font-family-body, var(--font-family, inherit));
+
+        --m3-surface-low: var(--md-sys-color-surface-container-low, var(--card-background-color, #fff));
+        --m3-surface: var(--md-sys-color-surface-container, rgba(128, 128, 128, 0.08));
+        --m3-surface-high: var(--md-sys-color-surface-container-high, rgba(128, 128, 128, 0.12));
+        --m3-surface-highest: var(--md-sys-color-surface-container-highest, rgba(128, 128, 128, 0.16));
+        --m3-on-surface: var(--md-sys-color-on-surface, var(--primary-text-color));
+        --m3-on-surface-variant: var(--md-sys-color-on-surface-variant, var(--secondary-text-color));
+        --m3-outline-variant: var(--md-sys-color-outline-variant, var(--divider-color, rgba(128, 128, 128, 0.22)));
+
+        --m3-primary: var(--md-sys-color-primary, var(--primary-color, #03a9f4));
+        --m3-on-primary: var(--md-sys-color-on-primary, var(--text-primary-color, #fff));
+        --m3-primary-container: var(--md-sys-color-primary-container, color-mix(in srgb, var(--m3-primary) 18%, transparent));
+        --m3-on-primary-container: var(--md-sys-color-on-primary-container, var(--m3-primary));
+        --m3-secondary-container: var(--md-sys-color-secondary-container, color-mix(in srgb, var(--m3-primary) 14%, var(--m3-surface-high)));
+        --m3-on-secondary-container: var(--md-sys-color-on-secondary-container, var(--m3-on-surface));
+        --m3-error: var(--md-sys-color-error, var(--error-color, #dc2626));
+        --m3-error-container: var(--md-sys-color-error-container, color-mix(in srgb, var(--m3-error) 18%, transparent));
+        --m3-on-error-container: var(--md-sys-color-on-error-container, var(--m3-error));
+
+        --m3-cool: var(--info-color, #0284c7);
+        --m3-good: var(--success-color, #16a34a);
+        --m3-warn: var(--warning-color, #d97706);
+        --m3-danger: var(--error-color, #dc2626);
+        --m3-moon-lit: color-mix(in srgb, var(--m3-on-surface) 88%, #fef3c7);
+
+        --m3-radius-card: var(--ha-card-border-radius, var(--md-sys-shape-corner-extra-large, 28px));
+        --m3-radius-inner: clamp(16px, calc(var(--ha-card-border-radius, 28px) - 8px), 20px);
+        --m3-radius-lg: var(--md-sys-shape-corner-large, 16px);
+        --m3-radius-sm: var(--md-sys-shape-corner-small, 8px);
+        --m3-radius-full: var(--md-sys-shape-corner-full, 9999px);
+
+        --m3-spatial-fast: var(--md-sys-motion-expressive-spatial-fast, 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90));
+        --m3-spatial-default: var(--md-sys-motion-expressive-spatial-default, 500ms cubic-bezier(0.38, 1.21, 0.22, 1.00));
+        --m3-effects-fast: var(--md-sys-motion-expressive-effects-fast, 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00));
+        --m3-focus-ring: var(--wa-focus-ring, 3px solid var(--md-sys-color-secondary, var(--m3-primary)));
+      }
+
+      button:focus-visible, .hero-row:focus-visible, input:focus-visible {
+        outline: var(--m3-focus-ring);
+        outline-offset: 2px;
+      }
+
+      ha-card {
+        border-radius: var(--m3-radius-card);
+        background: var(--ha-card-background, var(--m3-surface-low));
+        box-shadow: var(--ha-card-box-shadow, var(--md-sys-elevation-level1, 0 2px 6px rgba(0, 0, 0, 0.1)));
+        overflow: hidden;
+        color: var(--m3-on-surface);
+      }
+
+      .card-body {
+        position: relative;
+        container-type: inline-size;
+      }
+
+      .header {
+        padding: 14px 16px 12px;
+        border-bottom: 1px solid var(--m3-outline-variant);
+      }
+      .title {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+      }
+
+      .effects-layer {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        overflow: hidden;
+        z-index: 1;
+        opacity: 0.65;
+      }
+      .rain-drop {
+        position: absolute;
+        top: -20px;
+        width: 1.5px;
+        height: 16px;
+        border-radius: var(--m3-radius-full);
+        background: linear-gradient(to bottom, transparent, var(--m3-cool));
+        animation: pwc-rain linear infinite;
+      }
+      .snow-flake {
+        position: absolute;
+        top: -10px;
+        border-radius: var(--m3-radius-full);
+        background: color-mix(in srgb, var(--m3-on-surface) 75%, #bae6fd);
+        animation: pwc-snow linear infinite;
+      }
+      @keyframes pwc-rain {
+        from { transform: translate(0, -10px) rotate(12deg); opacity: 0; }
+        20% { opacity: 0.85; }
+        to { transform: translate(-24px, 220px) rotate(12deg); opacity: 0; }
+      }
+      @keyframes pwc-snow {
+        0% { transform: translate(0, -10px); opacity: 0; }
+        20% { opacity: 0.9; }
+        50% { transform: translate(12px, 110px); }
+        100% { transform: translate(-8px, 220px); opacity: 0; }
+      }
+
+      .hero-row {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 14px 16px;
+        cursor: pointer;
+        transition: background var(--m3-effects-fast);
+      }
+      .hero-row:hover {
+        background: var(--m3-surface);
+      }
+      .hero-left {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-width: 0;
+        flex: 1;
+      }
+      .icon-well {
+        position: relative;
+        width: 50px;
+        height: 50px;
+        border-radius: 16px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        transition: border-radius var(--m3-spatial-fast);
+      }
+      .hero-row:hover .icon-well {
+        border-radius: 13px;
+      }
+      .icon-corner-badge {
+        position: absolute;
+        top: -4px;
+        right: -4px;
+        min-width: 17px;
+        height: 17px;
+        padding: 0 4px;
+        border-radius: var(--m3-radius-full);
+        font-size: 11px;
+        font-weight: 800;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 0 0 2px var(--m3-surface-low);
+      }
+      .icon-corner-badge.always { display: inline-flex; }
+      .icon-corner-badge.danger { background: var(--m3-danger); color: #fff; }
+      .icon-corner-badge.warn { background: var(--m3-warn); color: #111; }
+      .icon-corner-badge.info { background: var(--m3-cool); color: #fff; }
+
+      .hero-text { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+      .unit-title-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: nowrap;
+        min-width: 0;
+        overflow: hidden;
+      }
+      .unit-title {
+        font-size: 17px;
+        font-weight: 700;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
+      }
+      .hero-sub {
+        font-size: 12px;
+        color: var(--m3-on-surface-variant);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-variant-numeric: tabular-nums;
+      }
+      .hero-right {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-shrink: 0;
+      }
+      .hero-temp-col { text-align: right; line-height: 1; }
+      .hero-temp {
+        display: block;
+        font-size: 30px;
+        font-weight: 800;
+        letter-spacing: -0.03em;
+        font-variant-numeric: tabular-nums;
+      }
+      .hero-temp-lbl {
+        display: block;
+        margin-top: 3px;
+        font-size: 12px;
+        color: var(--m3-on-surface-variant);
+      }
+
+      @container (max-width: 340px) {
+        .zone-inline-chip.compact-inline { display: none; }
+        .icon-corner-badge.narrow-fallback { display: inline-flex; }
+      }
+
+      .icon-circle-btn {
+        width: 36px;
+        height: 36px;
+        border-radius: var(--m3-radius-full);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--m3-surface-highest);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 70%, transparent);
+        color: var(--m3-on-surface);
+        cursor: pointer;
+        flex-shrink: 0;
+        padding: 0;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast);
+      }
+      .icon-circle-btn:hover { background: var(--m3-secondary-container); color: var(--m3-on-secondary-container); }
+      .icon-circle-btn:active { border-radius: var(--m3-radius-sm); transform: scale(0.92); }
+      .icon-circle-btn.spinning ha-icon { animation: pwc-spin 0.7s linear infinite; }
+      @keyframes pwc-spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
+
+      .zone-inline-chip, .pill-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 9px;
+        border-radius: var(--m3-radius-full);
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 1.2;
+        white-space: nowrap;
+        flex-shrink: 0;
+        border: 1px solid transparent;
+        cursor: pointer;
+        font-family: inherit;
+        transition: transform var(--m3-effects-fast), border-radius var(--m3-spatial-fast);
+      }
+      .pill-chip:active, .zone-inline-chip:active { transform: scale(0.95); }
+      .danger { background: var(--m3-error-container); color: var(--m3-on-error-container); border-color: color-mix(in srgb, var(--m3-danger) 40%, transparent); }
+      .warn { background: color-mix(in srgb, var(--m3-warn) 18%, transparent); color: var(--m3-warn); border-color: color-mix(in srgb, var(--m3-warn) 42%, transparent); }
+      .info { background: var(--m3-primary-container); color: var(--m3-on-primary-container); border-color: color-mix(in srgb, var(--m3-cool) 35%, transparent); }
+      .good { background: color-mix(in srgb, var(--m3-good) 16%, transparent); color: var(--m3-good); border-color: color-mix(in srgb, var(--m3-good) 36%, transparent); }
+      .neutral { background: var(--m3-surface-highest); color: var(--m3-on-surface-variant); border-color: var(--m3-outline-variant); }
+
+      .unit-alert-strip {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 0 16px 10px;
+      }
+
+      .expand-drawer {
+        position: relative;
+        z-index: 2;
+        padding: 10px 16px 12px;
+        border-top: 1px solid var(--m3-outline-variant);
+        background: var(--m3-surface);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .expand-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 6px;
+      }
+      .expand-cell {
+        padding: 8px;
+        border-radius: 12px;
+        background: var(--m3-surface-high);
+        display: flex;
+        flex-direction: column;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      .expand-cell span { color: var(--m3-on-surface-variant); }
+      .expand-actions { display: flex; justify-content: flex-end; }
+
+      .forecast-section {
+        position: relative;
+        z-index: 2;
+        padding: 10px 14px 12px;
+        border-top: 1px solid var(--m3-outline-variant);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .forecast-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .toolbar-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .seg-group {
+        display: inline-flex;
+        padding: 3px;
+        border-radius: var(--m3-radius-full);
+        background: var(--m3-surface-high);
+        border: 1px solid var(--m3-outline-variant);
+        gap: 2px;
+      }
+      .seg-group button {
+        border: none;
+        background: transparent;
+        color: var(--m3-on-surface-variant);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 4px 10px;
+        border-radius: var(--m3-radius-full);
+        cursor: pointer;
+      }
+      .seg-group button.active {
+        background: var(--m3-secondary-container);
+        color: var(--m3-on-surface);
+      }
+
+      .attr-scroll, .layer-pills {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        overflow-x: auto;
+        padding-bottom: 2px;
+        scrollbar-width: thin;
+      }
+      .layer-pills { flex-wrap: wrap; overflow-x: visible; }
+      .attr-pill {
+        padding: 4px 10px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid var(--m3-outline-variant);
+        background: transparent;
+        color: var(--m3-on-surface-variant);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+        cursor: pointer;
+      }
+      .attr-pill.active {
+        background: var(--m3-primary-container);
+        color: var(--m3-on-primary-container);
+        border-color: var(--m3-primary);
+      }
+
+      .inspector-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 12px;
+        border-radius: 12px;
+        background: var(--m3-surface);
+        border: 1px solid var(--m3-outline-variant);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      .forecast-svg { width: 100%; height: auto; display: block; }
+
+      .forecast-list { display: flex; flex-direction: column; gap: 6px; }
+      .list-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        padding: 7px 10px;
+        border-radius: 12px;
+        background: var(--m3-surface);
+        border: 1px solid var(--m3-outline-variant);
+        color: var(--m3-on-surface);
+        font-family: inherit;
+        font-size: 12px;
+        cursor: pointer;
+        font-variant-numeric: tabular-nums;
+      }
+      .list-row.selected {
+        background: var(--m3-secondary-container);
+        border-color: var(--m3-primary);
+      }
+      .list-day { width: 42px; text-align: left; font-weight: 700; flex-shrink: 0; }
+      .list-pop { width: 38px; text-align: left; font-weight: 600; flex-shrink: 0; }
+      .list-bar-wrap { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; }
+      .list-temp-lo { width: 28px; text-align: right; color: var(--m3-on-surface-variant); }
+      .list-temp-hi { width: 28px; text-align: left; font-weight: 700; }
+      .list-bar-track {
+        position: relative;
+        flex: 1;
+        height: 7px;
+        border-radius: var(--m3-radius-full);
+        background: var(--m3-surface-highest);
+        overflow: hidden;
+      }
+      .list-bar-fill { position: absolute; top: 0; bottom: 0; border-radius: var(--m3-radius-full); }
+
+      .footer-strip {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 9px 14px;
+        border-top: 1px solid var(--m3-outline-variant);
+        background: var(--m3-surface);
+        font-size: 12px;
+      }
+      .footer-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        color: var(--m3-on-surface-variant);
+        font-variant-numeric: tabular-nums;
+      }
+      .footer-actions { display: flex; align-items: center; gap: 6px; }
+
+      /* Popup Modal */
+      .popup-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 1000;
+        background: color-mix(in srgb, var(--primary-text-color) 15%, rgba(0, 0, 0, 0.52));
+        backdrop-filter: blur(8px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+      }
+      .popup-sheet {
+        width: 100%;
+        max-width: 760px;
+        max-height: calc(100vh - 32px);
+        display: flex;
+        flex-direction: column;
+        border-radius: 28px;
+        background: var(--m3-surface-high);
+        box-shadow: var(--md-sys-elevation-level3, 0 20px 56px rgba(0, 0, 0, 0.42));
+        overflow: hidden;
+        color: var(--m3-on-surface);
+      }
+      .popup-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 14px 16px;
+        border-bottom: 1px solid var(--m3-outline-variant);
+      }
+      .popup-header .close-button {
+        width: 40px;
+        height: 40px;
+      }
+      .popup-header-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+      .popup-header-text { min-width: 0; }
+      .popup-title { font-size: 17px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .popup-header-sub { font-size: 12px; color: var(--m3-on-surface-variant); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+      .popup-tabs {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 4px;
+        padding: 8px 14px;
+        background: var(--m3-surface);
+        border-bottom: 1px solid var(--m3-outline-variant);
+      }
+      .popup-tab {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 8px 6px;
+        border-radius: 14px;
+        border: none;
+        background: transparent;
+        color: var(--m3-on-surface-variant);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background var(--m3-effects-fast), color var(--m3-effects-fast);
+      }
+      .popup-tab.active {
+        background: var(--m3-secondary-container);
+        color: var(--m3-on-surface);
+      }
+      .tab-short { display: none; }
+
+      .popup-body {
+        padding: 16px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .tab-stack { display: flex; flex-direction: column; gap: 12px; }
+
+      .inner-tile {
+        padding: 12px 14px;
+        border-radius: var(--m3-radius-inner);
+        background: var(--m3-surface-low);
+        border: 1px solid var(--m3-outline-variant);
+      }
+      .tile-head-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .tile-head-title { font-size: 13px; font-weight: 700; }
+      .row-actions { display: flex; align-items: center; gap: 6px; }
+      .section-label { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--m3-on-surface-variant); padding-left: 2px; }
+
+      .metrics-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+      .metric-card { display: flex; flex-direction: column; gap: 4px; font-variant-numeric: tabular-nums; }
+      .metric-lbl { font-size: 12px; color: var(--m3-on-surface-variant); }
+      .metric-val { font-size: 22px; font-weight: 800; line-height: 1.15; }
+      .metric-val small { font-size: 12px; font-weight: 600; color: var(--m3-on-surface-variant); }
+      .metric-val-sm { font-size: 14px; font-weight: 700; }
+      .metric-sub { font-size: 12px; color: var(--m3-on-surface-variant); }
+      .wind-val-row { display: flex; align-items: center; gap: 6px; }
+      .uv-bar-track { height: 7px; border-radius: var(--m3-radius-full); background: var(--m3-surface-highest); overflow: hidden; margin-top: 2px; }
+      .uv-bar-fill { height: 100%; border-radius: var(--m3-radius-full); background: linear-gradient(90deg, #4ade80, #fbbf24, #f87171); }
+      .solar-bar-fill { height: 100%; border-radius: var(--m3-radius-full); background: linear-gradient(90deg, #fbbf24, #f97316); }
+
+      .eco-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .eco-full { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; }
+      .eco-outlook { font-size: 12px; color: var(--m3-on-surface-variant); border-top: 1px solid var(--m3-outline-variant); padding-top: 6px; }
+      .sw-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+      .min-w0 { min-width: 0; }
+      .truncate { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+      /* Radar */
+      .radar-tab-wrap { display: flex; flex-direction: column; gap: 10px; }
+      .radar-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 8px 12px;
+        border-radius: 14px;
+        background: var(--m3-surface-low);
+        border: 1px solid var(--m3-outline-variant);
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .radar-viewport {
+        position: relative;
+        overflow: hidden;
+        border-radius: 18px;
+        border: 1px solid var(--m3-outline-variant);
+        background: var(--m3-surface-highest);
+        touch-action: none;
+        cursor: grab;
+      }
+      .radar-viewport:active { cursor: grabbing; }
+      .radar-tile-layer { position: absolute; inset: 0; pointer-events: none; }
+      .osm-dark-filter { filter: invert(100%) hue-rotate(180deg) brightness(0.92) contrast(0.9) saturate(0.65); }
+      .radar-tile { position: absolute; width: 256px; height: 256px; user-select: none; -webkit-user-drag: none; }
+      .radar-precip-layer { opacity: 0.72; }
+      .radar-overlay-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: auto; }
+      .radar-fab-col { position: absolute; top: 10px; right: 10px; display: flex; flex-direction: column; gap: 6px; z-index: 4; }
+      .radar-controls {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        border-radius: 14px;
+        background: var(--m3-surface-low);
+        border: 1px solid var(--m3-outline-variant);
+      }
+      .radar-scrubber { flex: 1; accent-color: var(--m3-primary); min-width: 90px; }
+      .mono-sm { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--m3-on-surface-variant); }
+      .radar-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; color: var(--m3-on-surface-variant); padding: 0 4px; }
+      .lg-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: middle; }
+
+      /* Astronomy */
+      .slider-row { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
+      .solar-inline-bar { display: flex; justify-content: space-between; font-size: 12px; color: var(--m3-on-surface-variant); border-top: 1px solid var(--m3-outline-variant); padding-top: 8px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+      .astro-grid { display: grid; grid-template-columns: 165px 1fr; gap: 10px; }
+      .compass-box { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+      .compass-svg { width: 132px; height: 132px; display: block; }
+      .sun-times-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+      .mini-metric { display: flex; flex-direction: column; justify-content: center; gap: 2px; font-variant-numeric: tabular-nums; }
+      .moon-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+      .moon-id { display: flex; align-items: center; gap: 12px; }
+      .moon-next { font-size: 12px; color: var(--m3-on-surface-variant); text-align: right; font-variant-numeric: tabular-nums; }
+      .moon-strip { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; border-top: 1px solid var(--m3-outline-variant); padding-top: 10px; margin-top: 10px; }
+      .moon-day { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 2px; border-radius: 12px; font-size: 12px; }
+      .moon-day.today { background: var(--m3-secondary-container); border: 1px solid var(--m3-primary); font-weight: 700; }
+
+      /* Alerts */
+      .all-clear-box { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 24px 16px; text-align: center; }
+      .alert-card { display: flex; flex-direction: column; gap: 6px; }
+      .alert-card.danger { border-color: var(--m3-danger); }
+      .alert-card.warn { border-color: var(--m3-warn); }
+      .alert-desc { font-size: 12px; line-height: 1.5; white-space: pre-wrap; border-top: 1px solid var(--m3-outline-variant); padding-top: 8px; }
+
+      .empty-msg { padding: 18px; text-align: center; font-size: 13px; color: var(--m3-on-surface-variant); }
+
+      @media (max-width: 600px) {
+        .metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .eco-grid { grid-template-columns: 1fr; }
+        .astro-grid { grid-template-columns: 1fr; }
+        .sun-times-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .moon-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+        .expand-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .tab-full { display: none; }
+        .tab-short { display: inline; }
+        .popup-backdrop { align-items: flex-end; padding: 0; }
+        .popup-sheet { border-radius: 28px 28px 0 0; max-height: 92vh; }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .rain-drop, .snow-flake, .icon-circle-btn.spinning ha-icon { animation: none !important; }
+        *, *::before, *::after { transition-duration: 0.01ms !important; }
+      }
+    `;
+  }
+}
+
+class PassableWeatherCardEditor extends LitElement {
+  static get properties() {
+    return {
+      hass: { type: Object },
+      config: { type: Object },
+    };
+  }
+
+  setConfig(config) {
+    this.config = { ...config };
+  }
+
+  _updateConfig(key, value) {
+    if (!this.config) return;
+    const next = { ...this.config, [key]: value };
+    this.config = next;
+    this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: next }, bubbles: true, composed: true }));
+  }
+
+  _valueChanged(ev) {
+    const t = ev.target;
+    const key = t.configValue;
+    if (!key) return;
+    let val;
+    if (ev.detail && Object.prototype.hasOwnProperty.call(ev.detail, "value")) {
+      val = ev.detail.value;
+    } else if (t.tagName === "HA-SWITCH") {
+      val = t.checked;
+    } else if (t.type === "number") {
+      val = Number(t.value);
+    } else {
+      val = t.value;
+    }
+    this._updateConfig(key, val);
+  }
+
+  render() {
+    if (!this.hass || !this.config) return html``;
+    const c = this.config;
+    return html`
+      <div class="editor-container">
+        <details class="section-card" open>
+          <summary class="section-header">Core Entities</summary>
+          <div class="section-content">
+            <ha-selector .hass=${this.hass} .selector=${{ entity: { domain: "weather" } }} .value=${c.entity || "weather.home"} .label=${"Weather Entity"} .configValue=${"entity"} @value-changed=${this._valueChanged}></ha-selector>
+            <ha-selector .hass=${this.hass} .selector=${{ entity: { domain: "sensor" } }} .value=${c.temperature_entity || ""} .label=${"Outdoor Temperature Override (Optional)"} .configValue=${"temperature_entity"} @value-changed=${this._valueChanged}></ha-selector>
+            <ha-selector .hass=${this.hass} .selector=${{ entity: { domain: "sensor" } }} .value=${c.alerts_entity || ""} .label=${"Weather Alerts Sensor (Optional)"} .configValue=${"alerts_entity"} @value-changed=${this._valueChanged}></ha-selector>
+            <ha-selector .hass=${this.hass} .selector=${{ entity: { domain: "sensor" } }} .value=${c.hourly_forecast_entity || ""} .label=${"Fallback Hourly Forecast Sensor (Optional)"} .configValue=${"hourly_forecast_entity"} @value-changed=${this._valueChanged}></ha-selector>
+            <ha-selector .hass=${this.hass} .selector=${{ entity: { domain: "zone" } }} .value=${c.zone_entity || "zone.home"} .label=${"Home Zone"} .configValue=${"zone_entity"} @value-changed=${this._valueChanged}></ha-selector>
+          </div>
+        </details>
+
+        <details class="section-card">
+          <summary class="section-header">Layout &amp; Display</summary>
+          <div class="section-content">
+            <div class="toggle-row"><span>Show Outer Header</span><ha-switch .checked=${c.show_header === true} .configValue=${"show_header"} @change=${this._valueChanged}></ha-switch></div>
+            <div class="toggle-row"><span>Show Quick Footer Strip</span><ha-switch .checked=${c.show_footer !== false} .configValue=${"show_footer"} @change=${this._valueChanged}></ha-switch></div>
+            <div class="toggle-row"><span>Show Sun Times on Hourly Chart</span><ha-switch .checked=${c.show_sun_times !== false} .configValue=${"show_sun_times"} @change=${this._valueChanged}></ha-switch></div>
+            <div class="toggle-row"><span>Temperature Color Thresholds</span><ha-switch .checked=${c.use_color_thresholds !== false} .configValue=${"use_color_thresholds"} @change=${this._valueChanged}></ha-switch></div>
+            <div class="toggle-row"><span>Show Attribute Selector Pills</span><ha-switch .checked=${c.show_attribute_selector !== false} .configValue=${"show_attribute_selector"} @change=${this._valueChanged}></ha-switch></div>
+            <div class="grid-2">
+              <label class="field-col">
+                <span class="field-label">Detail Mode</span>
+                <select class="input-select" .value=${c.detail_mode || "popup"} .configValue=${"detail_mode"} @change=${this._valueChanged}>
+                  <option value="popup">Popup (Wall Panel)</option>
+                  <option value="expand">Expand (Mobile)</option>
+                </select>
+              </label>
+              <label class="field-col">
+                <span class="field-label">Alert Layout</span>
+                <select class="input-select" .value=${c.alert_layout || "auto"} .configValue=${"alert_layout"} @change=${this._valueChanged}>
+                  <option value="auto">Auto</option>
+                  <option value="strip">Strip</option>
+                  <option value="compact">Compact</option>
+                  <option value="badge">Badge Only</option>
+                </select>
+              </label>
+              <label class="field-col">
+                <span class="field-label">Default Forecast</span>
+                <select class="input-select" .value=${c.default_forecast || "daily"} .configValue=${"default_forecast"} @change=${this._valueChanged}>
+                  <option value="daily">Daily</option>
+                  <option value="hourly">Hourly</option>
+                </select>
+              </label>
+              <label class="field-col">
+                <span class="field-label">Hourly Group Size</span>
+                <select class="input-select" .value=${String(c.hourly_group_size || 4)} .configValue=${"hourly_group_size"} @change=${(e) => this._updateConfig("hourly_group_size", Number(e.target.value))}>
+                  <option value="1">1h</option>
+                  <option value="3">3h</option>
+                  <option value="4">4h</option>
+                </select>
+              </label>
+            </div>
+          </div>
+        </details>
+
+        <details class="section-card">
+          <summary class="section-header">Radar &amp; Overlays</summary>
+          <div class="section-content">
+            <div class="grid-2">
+              <label class="field-col">
+                <span class="field-label">Radar Mode</span>
+                <select class="input-select" .value=${c.radar_mode || "native"} .configValue=${"radar_mode"} @change=${this._valueChanged}>
+                  <option value="native">Native (IEM NEXRAD / MRMS)</option>
+                  <option value="embed">Embed weather-radar-card</option>
+                </select>
+              </label>
+              <label class="field-col">
+                <span class="field-label">Basemap</span>
+                <select class="input-select" .value=${c.basemap || "osm"} .configValue=${"basemap"} @change=${this._valueChanged}>
+                  <option value="osm">OpenStreetMap (No Key)</option>
+                  <option value="carto">CARTO (API Key)</option>
+                  <option value="satellite">Esri Satellite</option>
+                  <option value="custom">Custom URL</option>
+                </select>
+              </label>
+            </div>
+            ${c.basemap === "carto"
+              ? html`<ha-selector .hass=${this.hass} .selector=${{ text: {} }} .value=${c.carto_api_key || ""} .label=${"CARTO API Key"} .configValue=${"carto_api_key"} @value-changed=${this._valueChanged}></ha-selector>`
+              : ""}
+            ${c.basemap === "custom"
+              ? html`<ha-selector .hass=${this.hass} .selector=${{ text: {} }} .value=${c.basemap_url || ""} .label=${"Custom Tile URL ({z}/{x}/{y})"} .configValue=${"basemap_url"} @value-changed=${this._valueChanged}></ha-selector>`
+              : ""}
+            <div class="toggle-row"><span>NOAA MRMS Rain/Mix/Snow</span><ha-switch .checked=${c.radar_show_mrms !== false} .configValue=${"radar_show_mrms"} @change=${this._valueChanged}></ha-switch></div>
+            <div class="toggle-row"><span>NWS Alert Polygons</span><ha-switch .checked=${c.radar_show_nws_polygons !== false} .configValue=${"radar_show_nws_polygons"} @change=${this._valueChanged}></ha-switch></div>
+            <div class="toggle-row"><span>Lightning Overlays</span><ha-switch .checked=${c.radar_show_lightning !== false} .configValue=${"radar_show_lightning"} @change=${this._valueChanged}></ha-switch></div>
+            <div class="toggle-row"><span>USGS Earthquakes (Optional)</span><ha-switch .checked=${c.radar_show_earthquakes === true} .configValue=${"radar_show_earthquakes"} @change=${this._valueChanged}></ha-switch></div>
+            <div class="toggle-row"><span>NIFC Wildfires (Optional)</span><ha-switch .checked=${c.radar_show_wildfires === true} .configValue=${"radar_show_wildfires"} @change=${this._valueChanged}></ha-switch></div>
+          </div>
+        </details>
+
+        <details class="section-card">
+          <summary class="section-header">Passable Ecosystem Hooks</summary>
+          <div class="section-content">
+            <div class="toggle-row"><span>Enable Home Impact, Solar &amp; Storm Watch</span><ha-switch .checked=${c.enable_ecosystem_hooks !== false} .configValue=${"enable_ecosystem_hooks"} @change=${this._valueChanged}></ha-switch></div>
+            <ha-selector .hass=${this.hass} .selector=${{ entity: { domain: "sensor" } }} .value=${c.window_recommendation_entity || ""} .label=${"Window Recommendation Sensor"} .configValue=${"window_recommendation_entity"} @value-changed=${this._valueChanged}></ha-selector>
+            <ha-selector .hass=${this.hass} .selector=${{ entity: { domain: "binary_sensor" } }} .value=${c.hazard_veto_entity || ""} .label=${"Climate Weather Hazard Veto"} .configValue=${"hazard_veto_entity"} @value-changed=${this._valueChanged}></ha-selector>
+            <ha-selector .hass=${this.hass} .selector=${{ entity: { domain: "binary_sensor" } }} .value=${c.storm_watch_active_entity || ""} .label=${"Storm Watch Active Sensor"} .configValue=${"storm_watch_active_entity"} @value-changed=${this._valueChanged}></ha-selector>
+            <ha-selector .hass=${this.hass} .selector=${{ entity: { domain: "switch" } }} .value=${c.storm_watch_switch_entity || ""} .label=${"Storm Watch Switch"} .configValue=${"storm_watch_switch_entity"} @value-changed=${this._valueChanged}></ha-selector>
+            <ha-selector .hass=${this.hass} .selector=${{ entity: { domain: "sensor" } }} .value=${c.solar_today_entity || ""} .label=${"Solar Forecast Today (kWh)"} .configValue=${"solar_today_entity"} @value-changed=${this._valueChanged}></ha-selector>
+            <ha-selector .hass=${this.hass} .selector=${{ entity: { domain: "sensor" } }} .value=${c.solar_remaining_entity || ""} .label=${"Solar Forecast Remaining (kWh)"} .configValue=${"solar_remaining_entity"} @value-changed=${this._valueChanged}></ha-selector>
+          </div>
+        </details>
+      </div>
+    `;
+  }
+
+  static get styles() {
+    return css`
+      :host {
+        font-family: var(--ha-font-family-body, var(--font-family, inherit));
+        --m3-surface: var(--md-sys-color-surface-container, rgba(128, 128, 128, 0.08));
+        --m3-on-surface: var(--md-sys-color-on-surface, var(--primary-text-color));
+        --m3-on-surface-variant: var(--md-sys-color-on-surface-variant, var(--secondary-text-color));
+        --m3-outline-variant: var(--md-sys-color-outline-variant, var(--divider-color, rgba(128, 128, 128, 0.22)));
+        --m3-primary: var(--md-sys-color-primary, var(--primary-color, #03a9f4));
+        --m3-radius-lg: var(--md-sys-shape-corner-large, 16px);
+      }
+      .editor-container { display: flex; flex-direction: column; gap: 10px; padding: 8px 0; color: var(--m3-on-surface); }
+      .section-card { border: 1px solid var(--m3-outline-variant); border-radius: var(--m3-radius-lg); background: var(--m3-surface); overflow: hidden; }
+      .section-header { padding: 12px 14px; font-weight: 700; font-size: 13px; cursor: pointer; }
+      .section-content { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--m3-outline-variant); }
+      .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .field-col { display: flex; flex-direction: column; gap: 4px; }
+      .field-label { font-size: 12px; font-weight: 600; color: var(--m3-on-surface-variant); }
+      .input-select { min-height: 40px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--m3-outline-variant); background: transparent; color: var(--m3-on-surface); font-family: inherit; }
+      .toggle-row { display: flex; align-items: center; justify-content: space-between; font-size: 13px; gap: 8px; }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { transition-duration: 0.01ms !important; }
+      }
+    `;
+  }
+}
+
+if (!customElements.get("passable-weather-card-editor")) {
+  customElements.define("passable-weather-card-editor", PassableWeatherCardEditor);
+}
+if (!customElements.get("passable-weather-card")) {
+  customElements.define("passable-weather-card", PassableWeatherCard);
+}
+
+window.customCards = window.customCards || [];
+window.customCards.push({
+  type: "passable-weather-card",
+  name: "Passable Weather Card",
+  preview: true,
+  description:
+    "Passable design-system weather card with Daily/Hourly forecast charts, native NEXRAD/MRMS radar with NWS polygons & lightning, dual Sun+Moon astronomy, and optional ecosystem hooks.",
+  documentationURL: "https://github.com/GBear09/passable-weather-card",
+});
