@@ -1,7 +1,7 @@
 # Passable Weather Card
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/default)
-[![version](https://img.shields.io/badge/version-v1.0.2-blue.svg)](https://github.com/GBear09/passable-weather-card/releases)
+[![version](https://img.shields.io/badge/version-v1.1.0-blue.svg)](https://github.com/GBear09/passable-weather-card/releases)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 A Material 3 Expressive weather card for Home Assistant aligned with the Passable card design system (`passable-hvac-card`, `passable-vehicle-card`, and `passable-safety-card`). Combines an interactive Daily/Hourly forecast chart, a native NEXRAD/MRMS weather radar with NWS alert polygons & lightning overlays, a dual Sun + Moon astronomy view, and optional Passable ecosystem hooks—all in a single zero-CDN custom card.
@@ -59,6 +59,8 @@ default_chart_attribute: temperature_and_precipitation
 show_sun_times: true
 use_color_thresholds: true
 show_attribute_selector: true
+attribute_selector_style: dropdown # dropdown | pills
+show_inspector_bar: false
 show_condition_effects:
   - rain
   - snow
@@ -110,7 +112,9 @@ radar_embed_config:
 | `default_chart_attribute` | string | `"temperature_and_precipitation"` | Initial chart metric pill |
 | `use_color_thresholds` | boolean | `true` | Apply temperature color gradient to chart line |
 | `show_sun_times` | boolean | `true` | Draw vertical sunrise/sunset lines on hourly chart |
-| `show_attribute_selector` | boolean | `true` | Display scrollable metric selector pills |
+| `show_attribute_selector` | boolean | `true` | Display plot metric selector |
+| `attribute_selector_style` | string | `"dropdown"` | `"dropdown"` (single-line toolbar) or `"pills"` (scrollable row) |
+| `show_inspector_bar` | boolean | `false` | Show optional selected-slot summary bar above the chart |
 | `show_condition_effects` | list | `["rain", "snow"]` | Ambient CSS effects for active precipitation |
 | `radar_mode` | string | `"native"` | `"native"` built-in radar or `"embed"` `custom:weather-radar-card` |
 | `basemap` | string | `"esri_canvas"` | `"esri_canvas"` (auto dark/light + labels), `"esri_street"`, `"satellite"`, `"carto"`, or `"custom"` |

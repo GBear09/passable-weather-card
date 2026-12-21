@@ -1,6 +1,6 @@
 /**
  * Passable Weather Card
- * Version: 1.0.2
+ * Version: 1.1.0
  * GitHub: https://github.com/GBear09/passable-weather-card
  *
  * Material 3 Expressive Home Assistant weather card aligned with the Passable card
@@ -9,7 +9,7 @@
  * astronomy, and optional Passable ecosystem hooks (Smart Climate, Storm Watch, Solar Forecast).
  */
 
-const CARD_VERSION = "1.0.2";
+const CARD_VERSION = "1.1.0";
 
 const LitElement = Object.getPrototypeOf(
   customElements.get("ha-panel-lovelace") ||
@@ -288,6 +288,8 @@ class PassableWeatherCard extends LitElement {
       show_sun_times: true,
       use_color_thresholds: true,
       show_attribute_selector: true,
+      attribute_selector_style: "dropdown",
+      show_inspector_bar: false,
       show_condition_effects: ["rain", "snow"],
       radar_mode: "native",
       basemap: "osm",
@@ -413,6 +415,8 @@ class PassableWeatherCard extends LitElement {
       show_sun_times: true,
       use_color_thresholds: true,
       show_attribute_selector: true,
+      attribute_selector_style: "dropdown",
+      show_inspector_bar: false,
       show_condition_effects: ["rain", "snow"],
       radar_mode: "native",
       basemap: "esri_canvas",
@@ -1162,11 +1166,11 @@ class PassableWeatherCard extends LitElement {
       return html`<div class="empty-msg">Forecast data loading…</div>`;
     }
     const W = 380;
-    const H = 216;
+    const H = 158;
     const padL = 26;
     const padR = 26;
-    const topY = 46;
-    const botY = 152;
+    const topY = 30;
+    const botY = 114;
     const n = series.length;
     const stepX = n > 1 ? (W - padL - padR) / (n - 1) : 0;
     const xOf = (i) => (n === 1 ? W / 2 : padL + i * stepX);
@@ -1202,7 +1206,7 @@ class PassableWeatherCard extends LitElement {
       bars = series.map((s) => Math.min(100, s.uv * 16));
       unit = "%";
       barColor = "var(--m3-warn)";
-      barLabel = (_v, idx) => (series[idx].uv > 0 ? `UV ${series[idx].uv}` : "");
+      barLabel = () => "";
       stops = svg`<stop offset="0%" stop-color="#94a3b8"></stop><stop offset="100%" stop-color="#60a5fa"></stop>`;
     } else if (attr === "solar") {
       primary = series.map((s) => s.solar ?? 0);
@@ -1267,7 +1271,7 @@ class PassableWeatherCard extends LitElement {
         )}
 
         ${bars.map((v, i) => {
-          const bh = (clamp(v, 0, 100) / 100) * 52;
+          const bh = (clamp(v, 0, 100) / 100) * 42;
           const lbl = barLabel(v, i);
           return svg`
             <g @click=${() => (this._selectedSlot = i)} style="cursor:pointer;">
@@ -1297,9 +1301,9 @@ class PassableWeatherCard extends LitElement {
               <rect x="${cx - Math.max(18, stepX / 2)}" y="0" width="${Math.max(36, stepX)}" height="${H}" fill="transparent"></rect>
               ${isSel ? svg`<line x1="${cx}" y1="${topY - 4}" x2="${cx}" y2="${botY}" stroke="${dotColor}" stroke-width="1.5" opacity="0.45"></line>` : ""}
               <circle cx="${cx}" cy="${cy}" r="${isSel ? 6 : 4.2}" fill="var(--m3-surface-low)" stroke="${dotColor}" stroke-width="2.6"></circle>
-              ${showLbl ? svg`<text x="${cx}" y="${(cy - 12).toFixed(1)}" text-anchor="middle" font-size="15.5" font-weight="800" fill="var(--m3-on-surface)">${ptText}</text>` : ""}
-              ${showLbl ? svg`<text x="${cx}" y="${H - 34}" text-anchor="middle" font-size="14.5" font-weight="${isSel ? "800" : "700"}" fill="${isSel ? "var(--m3-on-surface)" : "var(--m3-on-surface-variant)"}">${s.label}</text>` : ""}
-              ${n <= 8 ? svg`<text x="${cx}" y="${H - 12}" text-anchor="middle" font-size="13.5" font-weight="600" fill="var(--m3-on-surface-variant)">${attr === "temperature_and_precipitation" ? (this._timeframe === "daily" ? `${s.low}°` : `${s.hum}%`) : attr === "solar" ? "kWh" : ""}</text>` : ""}
+              ${showLbl ? svg`<text x="${cx}" y="${(cy - 10).toFixed(1)}" text-anchor="middle" font-size="15.5" font-weight="800" fill="var(--m3-on-surface)">${ptText}</text>` : ""}
+              ${showLbl ? svg`<text x="${cx}" y="${H - 25}" text-anchor="middle" font-size="14.5" font-weight="${isSel ? "800" : "700"}" fill="${isSel ? "var(--m3-on-surface)" : "var(--m3-on-surface-variant)"}">${s.label}</text>` : ""}
+              ${n <= 8 ? svg`<text x="${cx}" y="${H - 7}" text-anchor="middle" font-size="13.5" font-weight="600" fill="var(--m3-on-surface-variant)">${attr === "temperature_and_precipitation" ? (this._timeframe === "daily" ? `${s.low}°` : `${s.hum}%`) : attr === "wind" ? `${s.wind}` : attr === "humidity" ? `${s.dew}°` : attr === "uv_clouds" ? (s.uv > 0 ? `UV ${s.uv}` : "") : attr === "solar" ? (s.cloud != null ? `${s.cloud}%` : "kWh") : ""}</text>` : ""}
             </g>
           `;
         })}
@@ -2136,7 +2140,7 @@ class PassableWeatherCard extends LitElement {
           <div class="hero-row" role="button" tabindex="0" @click=${handleHeroClick} @keydown=${(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleHeroClick(); } }}>
             <div class="hero-left">
               <div class="icon-well" style="background:color-mix(in srgb, ${meta.color} 18%, transparent);color:${meta.color};">
-                <ha-icon .icon=${meta.icon} style="--mdc-icon-size:28px;"></ha-icon>
+                <ha-icon .icon=${meta.icon} style="--mdc-icon-size:26px;"></ha-icon>
                 ${priorityChips.length > 0
                   ? html`<span class="icon-corner-badge ${alertLayout === "badge" ? "always" : "narrow-fallback"} ${priorityChips[0].tone}">${priorityChips.length}</span>`
                   : ""}
@@ -2172,14 +2176,18 @@ class PassableWeatherCard extends LitElement {
                 <span class="hero-temp">${tempLabel}</span>
                 <span class="hero-temp-lbl">${overrideObj ? "Outdoor" : tempUnit}</span>
               </div>
-              <button
-                class="icon-circle-btn"
-                title="Open Radar & Details"
-                aria-label="Open Radar & Details"
-                @click=${(e) => { e.stopPropagation(); this._openModal("radar"); }}
-              >
-                <ha-icon icon="mdi:radar" style="--mdc-icon-size:18px;"></ha-icon>
-              </button>
+              ${this.config.show_footer === false
+                ? html`
+                    <button
+                      class="icon-circle-btn"
+                      title="Open Radar & Details"
+                      aria-label="Open Radar & Details"
+                      @click=${(e) => { e.stopPropagation(); this._openModal("radar"); }}
+                    >
+                      <ha-icon icon="mdi:radar" style="--mdc-icon-size:18px;"></ha-icon>
+                    </button>
+                  `
+                : ""}
             </div>
           </div>
 
@@ -2215,44 +2223,88 @@ class PassableWeatherCard extends LitElement {
 
           <!-- Forecast Section -->
           <div class="forecast-section">
-            <div class="forecast-toolbar">
-              <div class="toolbar-left">
-                <div class="seg-group">
-                  <button class="${this._timeframe === "daily" ? "active" : ""}" @click=${() => { this._timeframe = "daily"; this._selectedSlot = 0; }}>Daily</button>
-                  <button class="${this._timeframe === "hourly" ? "active" : ""}" @click=${() => { this._timeframe = "hourly"; this._selectedSlot = 0; }}>Hourly</button>
-                </div>
-                ${this._timeframe === "hourly"
-                  ? html`
-                      <div class="seg-group">
-                        ${[1, 3, 4].map(
-                          (g) => html`<button class="${this._hourlyGroup === g ? "active" : ""}" @click=${() => { this._hourlyGroup = g; this._selectedSlot = 0; }}>${g}h</button>`
-                        )}
-                      </div>
-                    `
-                  : ""}
-              </div>
-              <div class="seg-group">
-                <button class="${this._viewMode === "chart" ? "active" : ""}" @click=${() => (this._viewMode = "chart")}>Chart</button>
-                <button class="${this._viewMode === "list" ? "active" : ""}" @click=${() => (this._viewMode = "list")}>List</button>
-              </div>
-            </div>
-
-            ${this.config.show_attribute_selector !== false
+            ${this.config.show_attribute_selector !== false && (this.config.attribute_selector_style || "dropdown") === "dropdown"
               ? html`
-                  <div class="attr-scroll">
-                    <button class="attr-pill ${this._chartAttr === "temperature_and_precipitation" ? "active" : ""}" @click=${() => (this._chartAttr = "temperature_and_precipitation")}>Temp &amp; Precip</button>
-                    <button class="attr-pill ${this._chartAttr === "wind" ? "active" : ""}" @click=${() => (this._chartAttr = "wind")}>Wind &amp; Gusts</button>
-                    <button class="attr-pill ${this._chartAttr === "humidity" ? "active" : ""}" @click=${() => (this._chartAttr = "humidity")}>Humidity &amp; Dew</button>
-                    <button class="attr-pill ${this._chartAttr === "uv_clouds" ? "active" : ""}" @click=${() => (this._chartAttr = "uv_clouds")}>UV &amp; Clouds</button>
-                    <button class="attr-pill ${this._chartAttr === "pressure" ? "active" : ""}" @click=${() => (this._chartAttr = "pressure")}>Pressure</button>
-                    ${hasSolarSeries && this._timeframe === "daily"
-                      ? html`<button class="attr-pill ${this._chartAttr === "solar" ? "active" : ""}" @click=${() => (this._chartAttr = "solar")}>Solar</button>`
-                      : ""}
+                  <div class="forecast-toolbar single-line">
+                    <div class="toolbar-left">
+                      <div class="seg-group">
+                        <button class="${this._timeframe === "daily" ? "active" : ""}" @click=${() => { this._timeframe = "daily"; this._selectedSlot = 0; }}>Daily</button>
+                        <button class="${this._timeframe === "hourly" ? "active" : ""}" @click=${() => { this._timeframe = "hourly"; this._selectedSlot = 0; if (this._chartAttr === "solar") this._chartAttr = "temperature_and_precipitation"; }}>Hourly</button>
+                      </div>
+                      ${this._timeframe === "hourly"
+                        ? html`
+                            <button
+                              class="step-pill"
+                              title="Hourly interval (tap to cycle 1h / 3h / 4h)"
+                              @click=${() => { this._hourlyGroup = this._hourlyGroup === 1 ? 3 : this._hourlyGroup === 3 ? 4 : 1; this._selectedSlot = 0; }}
+                            >${this._hourlyGroup}h</button>
+                          `
+                        : ""}
+                    </div>
+                    <div class="attr-select-wrap">
+                      <select
+                        class="attr-select"
+                        aria-label="Forecast plot metric"
+                        .value=${this._chartAttr}
+                        @change=${(e) => (this._chartAttr = e.target.value)}
+                      >
+                        <option value="temperature_and_precipitation">Temp &amp; Precip</option>
+                        <option value="wind">Wind &amp; Gusts</option>
+                        <option value="humidity">Humidity &amp; Dew</option>
+                        <option value="uv_clouds">UV &amp; Clouds</option>
+                        <option value="pressure">Pressure</option>
+                        ${hasSolarSeries && this._timeframe === "daily"
+                          ? html`<option value="solar">Solar</option>`
+                          : ""}
+                      </select>
+                      <ha-icon class="attr-select-chevron" icon="mdi:chevron-down"></ha-icon>
+                    </div>
+                    <div class="seg-group">
+                      <button class="${this._viewMode === "chart" ? "active" : ""}" @click=${() => (this._viewMode = "chart")}>Chart</button>
+                      <button class="${this._viewMode === "list" ? "active" : ""}" @click=${() => (this._viewMode = "list")}>List</button>
+                    </div>
                   </div>
                 `
-              : ""}
+              : html`
+                  <div class="forecast-toolbar">
+                    <div class="toolbar-left">
+                      <div class="seg-group">
+                        <button class="${this._timeframe === "daily" ? "active" : ""}" @click=${() => { this._timeframe = "daily"; this._selectedSlot = 0; }}>Daily</button>
+                        <button class="${this._timeframe === "hourly" ? "active" : ""}" @click=${() => { this._timeframe = "hourly"; this._selectedSlot = 0; if (this._chartAttr === "solar") this._chartAttr = "temperature_and_precipitation"; }}>Hourly</button>
+                      </div>
+                      ${this._timeframe === "hourly"
+                        ? html`
+                            <div class="seg-group">
+                              ${[1, 3, 4].map(
+                                (g) => html`<button class="${this._hourlyGroup === g ? "active" : ""}" @click=${() => { this._hourlyGroup = g; this._selectedSlot = 0; }}>${g}h</button>`
+                              )}
+                            </div>
+                          `
+                        : ""}
+                    </div>
+                    <div class="seg-group">
+                      <button class="${this._viewMode === "chart" ? "active" : ""}" @click=${() => (this._viewMode = "chart")}>Chart</button>
+                      <button class="${this._viewMode === "list" ? "active" : ""}" @click=${() => (this._viewMode = "list")}>List</button>
+                    </div>
+                  </div>
 
-            ${sel
+                  ${this.config.show_attribute_selector !== false
+                    ? html`
+                        <div class="attr-scroll">
+                          <button class="attr-pill ${this._chartAttr === "temperature_and_precipitation" ? "active" : ""}" @click=${() => (this._chartAttr = "temperature_and_precipitation")}>Temp &amp; Precip</button>
+                          <button class="attr-pill ${this._chartAttr === "wind" ? "active" : ""}" @click=${() => (this._chartAttr = "wind")}>Wind &amp; Gusts</button>
+                          <button class="attr-pill ${this._chartAttr === "humidity" ? "active" : ""}" @click=${() => (this._chartAttr = "humidity")}>Humidity &amp; Dew</button>
+                          <button class="attr-pill ${this._chartAttr === "uv_clouds" ? "active" : ""}" @click=${() => (this._chartAttr = "uv_clouds")}>UV &amp; Clouds</button>
+                          <button class="attr-pill ${this._chartAttr === "pressure" ? "active" : ""}" @click=${() => (this._chartAttr = "pressure")}>Pressure</button>
+                          ${hasSolarSeries && this._timeframe === "daily"
+                            ? html`<button class="attr-pill ${this._chartAttr === "solar" ? "active" : ""}" @click=${() => (this._chartAttr = "solar")}>Solar</button>`
+                            : ""}
+                        </div>
+                      `
+                    : ""}
+                `}
+
+            ${this.config.show_inspector_bar === true && sel
               ? html`
                   <div class="inspector-bar">
                     <strong>${sel.label}</strong>
@@ -2271,9 +2323,11 @@ class PassableWeatherCard extends LitElement {
                 `
               : ""}
 
-            ${this._viewMode === "list"
-              ? this._renderForecastList(series, tempUnit)
-              : this._renderForecastChart(series, tempUnit)}
+            <div class="forecast-visual">
+              ${this._viewMode === "list"
+                ? this._renderForecastList(series, tempUnit)
+                : this._renderForecastChart(series, tempUnit)}
+            </div>
           </div>
 
           ${this.config.show_footer !== false
@@ -2304,7 +2358,8 @@ class PassableWeatherCard extends LitElement {
   static get styles() {
     return css`
       :host {
-        display: block;
+        display: flex;
+        flex-direction: column;
         font-family: var(--ha-font-family-body, var(--font-family, inherit));
 
         --m3-surface-low: var(--md-sys-color-surface-container-low, var(--card-background-color, #fff));
@@ -2343,12 +2398,17 @@ class PassableWeatherCard extends LitElement {
         --m3-focus-ring: var(--wa-focus-ring, 3px solid var(--md-sys-color-secondary, var(--m3-primary)));
       }
 
-      button:focus-visible, .hero-row:focus-visible, input:focus-visible {
+      button:focus-visible, .hero-row:focus-visible, input:focus-visible, select:focus-visible {
         outline: var(--m3-focus-ring);
         outline-offset: 2px;
       }
 
       ha-card {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0;
+        height: 100%;
         border-radius: var(--m3-radius-card);
         background: var(--ha-card-background, var(--m3-surface-low));
         box-shadow: var(--ha-card-box-shadow, var(--md-sys-elevation-level1, 0 2px 6px rgba(0, 0, 0, 0.1)));
@@ -2357,6 +2417,10 @@ class PassableWeatherCard extends LitElement {
       }
 
       .card-body {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0;
         position: relative;
         container-type: inline-size;
       }
@@ -2416,7 +2480,8 @@ class PassableWeatherCard extends LitElement {
         align-items: center;
         justify-content: space-between;
         gap: 12px;
-        padding: 14px 16px;
+        padding: 10px 14px;
+        flex-shrink: 0;
         cursor: pointer;
         transition: background var(--m3-effects-fast);
       }
@@ -2432,9 +2497,9 @@ class PassableWeatherCard extends LitElement {
       }
       .icon-well {
         position: relative;
-        width: 50px;
-        height: 50px;
-        border-radius: 16px;
+        width: 44px;
+        height: 44px;
+        border-radius: 14px;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -2597,11 +2662,14 @@ class PassableWeatherCard extends LitElement {
       .forecast-section {
         position: relative;
         z-index: 2;
-        padding: 10px 14px 12px;
+        padding: 8px 14px;
         border-top: 1px solid var(--m3-outline-variant);
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        flex: 1 1 auto;
+        min-height: 0;
+        justify-content: space-between;
+        gap: 6px;
       }
       .forecast-toolbar {
         display: flex;
@@ -2609,8 +2677,61 @@ class PassableWeatherCard extends LitElement {
         align-items: center;
         justify-content: space-between;
         gap: 8px;
+        flex-shrink: 0;
       }
-      .toolbar-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .forecast-toolbar.single-line {
+        flex-wrap: nowrap;
+        gap: 6px;
+      }
+      .toolbar-left { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; flex-shrink: 0; }
+      .step-pill {
+        height: 28px;
+        padding: 0 8px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid var(--m3-outline-variant);
+        background: var(--m3-surface-high);
+        color: var(--m3-on-surface);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .attr-select-wrap {
+        position: relative;
+        flex: 1 1 auto;
+        min-width: 0;
+        max-width: 170px;
+        display: flex;
+        align-items: center;
+      }
+      .attr-select {
+        width: 100%;
+        height: 30px;
+        padding: 0 24px 0 10px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid var(--m3-outline-variant);
+        background: var(--m3-surface-high);
+        color: var(--m3-on-surface);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        appearance: none;
+        -webkit-appearance: none;
+        text-overflow: ellipsis;
+      }
+      .attr-select option {
+        background: var(--m3-surface-low);
+        color: var(--m3-on-surface);
+      }
+      .attr-select-chevron {
+        pointer-events: none;
+        position: absolute;
+        right: 7px;
+        --mdc-icon-size: 16px;
+        color: var(--m3-on-surface-variant);
+      }
       .seg-group {
         display: inline-flex;
         padding: 3px;
@@ -2678,9 +2799,17 @@ class PassableWeatherCard extends LitElement {
         font-size: 12px;
         font-variant-numeric: tabular-nums;
       }
-      .forecast-svg { width: 100%; height: auto; display: block; }
+      .forecast-visual {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+      }
+      .forecast-svg { width: 100%; height: auto; max-height: 100%; display: block; }
 
-      .forecast-list { display: flex; flex-direction: column; gap: 6px; }
+      .forecast-list { width: 100%; max-height: 100%; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; }
       .list-row {
         display: flex;
         align-items: center;
@@ -2723,7 +2852,8 @@ class PassableWeatherCard extends LitElement {
         justify-content: space-between;
         flex-wrap: wrap;
         gap: 8px;
-        padding: 9px 14px;
+        padding: 7px 14px;
+        flex-shrink: 0;
         border-top: 1px solid var(--m3-outline-variant);
         background: var(--m3-surface);
         font-size: 12px;
@@ -3004,8 +3134,16 @@ class PassableWeatherCardEditor extends LitElement {
             <div class="toggle-row"><span>Show Quick Footer Strip</span><ha-switch .checked=${c.show_footer !== false} .configValue=${"show_footer"} @change=${this._valueChanged}></ha-switch></div>
             <div class="toggle-row"><span>Show Sun Times on Hourly Chart</span><ha-switch .checked=${c.show_sun_times !== false} .configValue=${"show_sun_times"} @change=${this._valueChanged}></ha-switch></div>
             <div class="toggle-row"><span>Temperature Color Thresholds</span><ha-switch .checked=${c.use_color_thresholds !== false} .configValue=${"use_color_thresholds"} @change=${this._valueChanged}></ha-switch></div>
-            <div class="toggle-row"><span>Show Attribute Selector Pills</span><ha-switch .checked=${c.show_attribute_selector !== false} .configValue=${"show_attribute_selector"} @change=${this._valueChanged}></ha-switch></div>
+            <div class="toggle-row"><span>Show Plot Metric Selector</span><ha-switch .checked=${c.show_attribute_selector !== false} .configValue=${"show_attribute_selector"} @change=${this._valueChanged}></ha-switch></div>
+            <div class="toggle-row"><span>Show Selected Slot Inspector Bar</span><ha-switch .checked=${c.show_inspector_bar === true} .configValue=${"show_inspector_bar"} @change=${this._valueChanged}></ha-switch></div>
             <div class="grid-2">
+              <label class="field-col">
+                <span class="field-label">Metric Selector Style</span>
+                <select class="input-select" .value=${c.attribute_selector_style || "dropdown"} .configValue=${"attribute_selector_style"} @change=${this._valueChanged}>
+                  <option value="dropdown">Dropdown (Single-Line Toolbar)</option>
+                  <option value="pills">Scrollable Pills</option>
+                </select>
+              </label>
               <label class="field-col">
                 <span class="field-label">Detail Mode</span>
                 <select class="input-select" .value=${c.detail_mode || "popup"} .configValue=${"detail_mode"} @change=${this._valueChanged}>

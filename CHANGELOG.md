@@ -5,6 +5,18 @@ All notable changes to **Passable Weather Card** will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-21
+
+### Added
+- **Single-Line Dropdown Forecast Toolbar (`attribute_selector_style: "dropdown"`, default)**: Consolidates **Daily/Hourly**, the plot metric selector dropdown (`Temp & Precip`, `Wind & Gusts`, `Humidity & Dew`, `UV & Clouds`, `Pressure`, `Solar`), and **Chart/List** onto a single compact line, using a theme-aware M3 chevron icon. Hourly grouping (`1h / 3h / 4h`) cycles via a compact inline pill.
+- **Flex-Height Container Support**: Card root, body, and forecast area now flex cleanly inside fixed-height dashboard columns with `max-height: 100%` SVG scaling and overflow containment so the card never bleeds over sibling cards.
+- **Optional Inspector Bar (`show_inspector_bar`, default `false`)**: Secondary metric values (low temp, humidity %, sustained wind, dew point, UV index, cloud %) are now shown directly in the chart's bottom sub-label row so removing the inspector bar loses zero information.
+- Added `Metric Selector Style` and `Show Selected Slot Inspector Bar` options to the visual UI editor.
+
+### Changed
+- Tightened forecast SVG chart `viewBox` (`380×216 → 380×158`) and hero/footer padding while preserving full chart font sizes (`15.5px` highs, `14.5px` day/hour labels, `13.5px` sub-labels, `13px` precip %).
+- Hid the duplicate hero Radar icon button when the footer strip is enabled.
+
 ## [1.0.2] - 2026-12-21
 
 ### Changed
