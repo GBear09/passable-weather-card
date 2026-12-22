@@ -1,6 +1,6 @@
 /**
  * Passable Weather Card
- * Version: 1.1.1
+ * Version: 1.2.0
  * GitHub: https://github.com/GBear09/passable-weather-card
  *
  * Material 3 Expressive Home Assistant weather card aligned with the Passable card
@@ -9,7 +9,7 @@
  * astronomy, and optional Passable ecosystem hooks (Smart Climate, Storm Watch, Solar Forecast).
  */
 
-const CARD_VERSION = "1.1.1";
+const CARD_VERSION = "1.2.0";
 
 const LitElement = Object.getPrototypeOf(
   customElements.get("ha-panel-lovelace") ||
@@ -59,6 +59,77 @@ const CONDITION_META = {
   "windy-variant": { label: "Windy", icon: "mdi:weather-windy-variant", color: "#38bdf8" },
   exceptional: { label: "Severe", icon: "mdi:alert-decagram", color: "#f87171" },
 };
+
+const CONDITION_SEVERITY = {
+  exceptional: 10,
+  "lightning-rainy": 9,
+  hail: 8,
+  lightning: 7,
+  pouring: 6,
+  "snowy-rainy": 5,
+  snowy: 4,
+  rainy: 3,
+  windy: 2,
+  "windy-variant": 2,
+  fog: 2,
+};
+
+function pickRepresentativeCondition(list) {
+  if (!Array.isArray(list) || !list.length) return "partlycloudy";
+  if (list.length === 1) return list[0]?.condition || "partlycloudy";
+
+  let bestCond = null;
+  let bestRank = 0;
+  const counts = new Map();
+
+  for (const item of list) {
+    const cond = item?.condition;
+    if (!cond) continue;
+    const rank = CONDITION_SEVERITY[cond] || 0;
+    if (rank > bestRank) {
+      bestRank = rank;
+      bestCond = cond;
+    }
+    counts.set(cond, (counts.get(cond) || 0) + 1);
+  }
+
+  if (bestRank >= 3 && bestCond) return bestCond;
+
+  const mid = list[Math.floor(list.length / 2)]?.condition || list[0]?.condition || "partlycloudy";
+  let modeCond = mid;
+  let modeCount = counts.get(mid) || 0;
+  for (const [cond, count] of counts) {
+    if (count > modeCount) {
+      modeCount = count;
+      modeCond = cond;
+    }
+  }
+  return modeCond || "partlycloudy";
+}
+
+function formatPrecipAmount(amount, precipUnit = "in", compact = true) {
+  if (amount == null || amount === "" || isNaN(Number(amount))) return "";
+  const val = Number(amount);
+  const u = String(precipUnit || "in").trim().toLowerCase();
+  if (u === "in") {
+    if (val < 0.005) return "";
+    const num = val >= 10 ? val.toFixed(1) : val.toFixed(2);
+    return compact ? `${num}"` : `${num} in`;
+  }
+  if (u === "mm") {
+    if (val < 0.05) return "";
+    const num = val >= 10 ? String(Math.round(val)) : val.toFixed(1);
+    return compact ? `${num}mm` : `${num} mm`;
+  }
+  if (u === "cm") {
+    if (val < 0.05) return "";
+    const num = val >= 10 ? String(Math.round(val)) : val.toFixed(1);
+    return compact ? `${num}cm` : `${num} cm`;
+  }
+  if (val < 0.05) return "";
+  const num = val >= 10 ? String(Math.round(val)) : val.toFixed(1);
+  return compact ? `${num}${precipUnit}` : `${num} ${precipUnit}`;
+}
 
 function sampleRecentTimes(rawCsv, maxFrames = 10) {
   if (!rawCsv) return [];
@@ -805,6 +876,9 @@ class PassableWeatherCard extends LitElement {
       if (days.length >= 7) break;
       const temps = list.map((x) => Number(x.temperature)).filter((x) => !isNaN(x));
       const pops = list.map((x) => Number(x.precipitation_probability || 0));
+      const precips = list
+        .map((x) => (x.precipitation != null && x.precipitation !== "" && !isNaN(Number(x.precipitation)) ? Number(x.precipitation) : null))
+        .filter((x) => x !== null);
       const winds = list.map((x) => Number(x.wind_speed || 0));
       const gusts = list.map((x) => Number(x.wind_gust_speed || x.wind_speed || 0));
       const hums = list.map((x) => Number(x.humidity || 0));
@@ -812,13 +886,13 @@ class PassableWeatherCard extends LitElement {
       const uvs = list.map((x) => Number(x.uv_index || 0));
       const clouds = list.map((x) => Number(x.cloud_coverage || 0));
       const presses = list.map((x) => Number(x.pressure || 0)).filter((x) => x > 0);
-      const mid = list[Math.floor(list.length / 2)] || list[0];
       days.push({
         datetime: list[0].datetime,
-        condition: mid.condition || list[0].condition || "partlycloudy",
+        condition: pickRepresentativeCondition(list),
         temperature: temps.length ? Math.round(Math.max(...temps)) : null,
         templow: temps.length ? Math.round(Math.min(...temps)) : null,
         precipitation_probability: Math.round(Math.max(...pops, 0)),
+        precipitation: precips.length ? Number(precips.reduce((a, b) => a + b, 0).toFixed(2)) : null,
         wind_speed: Math.round(winds.reduce((a, b) => a + b, 0) / Math.max(1, winds.length)),
         wind_gust_speed: Math.round(Math.max(...gusts, 0)),
         humidity: Math.round(hums.reduce((a, b) => a + b, 0) / Math.max(1, hums.length)),
@@ -854,6 +928,9 @@ class PassableWeatherCard extends LitElement {
         .map((d, idx) => {
           const dt = new Date(d.datetime);
           const lbl = isNaN(dt.getTime()) ? `D${idx + 1}` : dt.toLocaleDateString([], { weekday: "short" });
+          const rawPrecip = d.precipitation != null && d.precipitation !== "" && !isNaN(Number(d.precipitation))
+            ? Number(d.precipitation)
+            : null;
           return {
             label: lbl,
             datetime: d.datetime,
@@ -863,6 +940,7 @@ class PassableWeatherCard extends LitElement {
             val: d.temperature != null ? Math.round(d.temperature) : 0,
             val2: d.templow != null ? Math.round(d.templow) : 0,
             pop: Math.round(Number(d.precipitation_probability || 0)),
+            precip: rawPrecip,
             wind: Math.round(Number(d.wind_speed || 0)),
             gust: Math.round(Number(d.wind_gust_speed || d.wind_speed || 0)),
             hum: Math.round(Number(d.humidity || 0)),
@@ -893,15 +971,20 @@ class PassableWeatherCard extends LitElement {
           if (nextSet && Math.abs(pd.getTime() - nextSet.getTime()) < 3600000 * 0.6) marker = "sunset";
         }
       }
+      const precipVals = chunk
+        .map((x) => (x.precipitation != null && x.precipitation !== "" && !isNaN(Number(x.precipitation)) ? Number(x.precipitation) : null))
+        .filter((x) => x !== null);
+      const precipTotal = precipVals.length ? Number(precipVals.reduce((a, b) => a + b, 0).toFixed(2)) : null;
       out.push({
         label: formatHourShort(dt0),
         datetime: chunk[0].datetime,
-        condition: chunk[0].condition || "partlycloudy",
+        condition: pickRepresentativeCondition(chunk),
         high: Math.round(avg((x) => x.temperature)),
         low: Math.round(avg((x) => x.apparent_temperature ?? x.temperature)),
         val: Math.round(avg((x) => x.temperature)),
         val2: Math.round(avg((x) => x.apparent_temperature ?? x.temperature)),
         pop: Math.round(Math.max(...chunk.map((x) => Number(x.precipitation_probability || 0)))),
+        precip: precipTotal,
         wind: Math.round(avg((x) => x.wind_speed)),
         gust: Math.round(Math.max(...chunk.map((x) => Number(x.wind_gust_speed || x.wind_speed || 0)))),
         hum: Math.round(avg((x) => x.humidity)),
@@ -1286,20 +1369,183 @@ class PassableWeatherCard extends LitElement {
     `;
   }
 
-  _renderForecastChart(series, tempUnit) {
+  _renderConditionSvgIcon(condition, cx, cy, size = 20) {
+    const tx = (cx - size / 2).toFixed(1);
+    const ty = (cy - size / 2).toFixed(1);
+    const sc = (size / 24).toFixed(3);
+    const cloudPath = "M7 14h10a3.2 3.2 0 0 0 .4-6.37 4.7 4.7 0 0 0-8.9-1.15A3.6 3.6 0 0 0 7 14Z";
+    const midCloudPath = "M6.5 18h11a3.5 3.5 0 0 0 .5-6.96 5 5 0 0 0-9.5-1.18A4 4 0 0 0 6.5 18Z";
+
+    let glyph;
+    switch (condition) {
+      case "sunny":
+        glyph = svg`
+          <circle cx="12" cy="12" r="4.5" fill="#fbbf24"></circle>
+          <g stroke="#fbbf24" stroke-width="2" stroke-linecap="round">
+            <line x1="12" y1="2.5" x2="12" y2="5"></line>
+            <line x1="12" y1="19" x2="12" y2="21.5"></line>
+            <line x1="2.5" y1="12" x2="5" y2="12"></line>
+            <line x1="19" y1="12" x2="21.5" y2="12"></line>
+            <line x1="5.3" y1="5.3" x2="7.1" y2="7.1"></line>
+            <line x1="16.9" y1="16.9" x2="18.7" y2="18.7"></line>
+            <line x1="5.3" y1="18.7" x2="7.1" y2="16.9"></line>
+            <line x1="16.9" y1="7.1" x2="18.7" y2="5.3"></line>
+          </g>
+        `;
+        break;
+      case "clear-night":
+        glyph = svg`
+          <path d="M16.5 14.8A6.5 6.5 0 0 1 9.2 5.5a6.8 6.8 0 1 0 9.8 8.3 6.2 6.2 0 0 1-2.5 1Z" fill="#c084fc"></path>
+          <circle cx="17.2" cy="6.6" r="1.2" fill="#c084fc" opacity="0.9"></circle>
+          <circle cx="19.8" cy="9.4" r="0.85" fill="#c084fc" opacity="0.7"></circle>
+        `;
+        break;
+      case "cloudy":
+        glyph = svg`
+          <path d="M9.5 13h9a2.8 2.8 0 0 0 .3-5.58 4.2 4.2 0 0 0-7.9-1.05A3.2 3.2 0 0 0 9.5 13Z" fill="#64748b" opacity="0.58"></path>
+          <path d="${midCloudPath}" fill="#94a3b8"></path>
+        `;
+        break;
+      case "rainy":
+        glyph = svg`
+          <path d="${cloudPath}" fill="#94a3b8"></path>
+          <g stroke="#38bdf8" stroke-width="2" stroke-linecap="round">
+            <line x1="8.5" y1="16.6" x2="7.3" y2="20.4"></line>
+            <line x1="12.7" y1="16.6" x2="11.5" y2="20.4"></line>
+            <line x1="16.9" y1="16.6" x2="15.7" y2="20.4"></line>
+          </g>
+        `;
+        break;
+      case "pouring":
+        glyph = svg`
+          <path d="${cloudPath}" fill="#64748b"></path>
+          <g stroke="#0ea5e9" stroke-width="2" stroke-linecap="round">
+            <line x1="7.2" y1="16" x2="5.7" y2="21"></line>
+            <line x1="11" y1="16" x2="9.5" y2="21"></line>
+            <line x1="14.8" y1="16" x2="13.3" y2="21"></line>
+            <line x1="18.6" y1="16" x2="17.1" y2="21"></line>
+          </g>
+        `;
+        break;
+      case "snowy":
+        glyph = svg`
+          <path d="${cloudPath}" fill="#94a3b8"></path>
+          <g fill="#7dd3fc">
+            <circle cx="8" cy="17.8" r="1.45"></circle>
+            <circle cx="12.2" cy="19.6" r="1.45"></circle>
+            <circle cx="16.4" cy="17.8" r="1.45"></circle>
+            <circle cx="10" cy="21.4" r="1"></circle>
+          </g>
+        `;
+        break;
+      case "snowy-rainy":
+        glyph = svg`
+          <path d="${cloudPath}" fill="#94a3b8"></path>
+          <g stroke="#38bdf8" stroke-width="2" stroke-linecap="round">
+            <line x1="8.2" y1="16.6" x2="7" y2="20.5"></line>
+            <line x1="15.4" y1="16.6" x2="14.2" y2="20.5"></line>
+          </g>
+          <g fill="#e879f9">
+            <circle cx="11.4" cy="18.5" r="1.4"></circle>
+            <circle cx="18" cy="18.5" r="1.3"></circle>
+          </g>
+        `;
+        break;
+      case "hail":
+        glyph = svg`
+          <path d="${cloudPath}" fill="#94a3b8"></path>
+          <g fill="#38bdf8">
+            <polygon points="8,16.4 9.5,18.2 8,20 6.5,18.2"></polygon>
+            <polygon points="12.4,18.1 13.9,19.9 12.4,21.7 10.9,19.9"></polygon>
+            <polygon points="16.6,16.4 18.1,18.2 16.6,20 15.1,18.2"></polygon>
+          </g>
+        `;
+        break;
+      case "lightning":
+        glyph = svg`
+          <path d="${cloudPath}" fill="#64748b"></path>
+          <polygon points="13.2,12.5 8.8,18.2 11.8,18.2 10.8,22.5 15.8,16.5 12.7,16.5" fill="#fbbf24"></polygon>
+        `;
+        break;
+      case "lightning-rainy":
+        glyph = svg`
+          <path d="${cloudPath}" fill="#64748b"></path>
+          <g stroke="#38bdf8" stroke-width="1.9" stroke-linecap="round">
+            <line x1="7.6" y1="16.8" x2="6.5" y2="20.5"></line>
+            <line x1="17.8" y1="16.8" x2="16.7" y2="20.5"></line>
+          </g>
+          <polygon points="13.1,13 9.4,17.9 12,17.9 11.1,22 15.4,16.7 12.8,16.7" fill="#fbbf24"></polygon>
+        `;
+        break;
+      case "fog":
+        glyph = svg`
+          <path d="M6.8 11.5h10.4a2.8 2.8 0 0 0 .3-5.58 4.2 4.2 0 0 0-7.9-1.05 3.1 3.1 0 0 0-2.8 6.63Z" fill="#94a3b8"></path>
+          <g stroke="#94a3b8" stroke-width="2" stroke-linecap="round">
+            <line x1="4.5" y1="14.5" x2="19.5" y2="14.5"></line>
+            <line x1="6.5" y1="17.8" x2="17.5" y2="17.8"></line>
+            <line x1="8.5" y1="21" x2="15.5" y2="21"></line>
+          </g>
+        `;
+        break;
+      case "windy":
+      case "windy-variant":
+        glyph = svg`
+          <g fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round">
+            <path d="M3 9.5h11.5a2.5 2.5 0 1 0-2.2-3.6"></path>
+            <path d="M3 13.5h15a2.8 2.8 0 1 1-2.5 4.1"></path>
+            <path d="M4.5 17.5h6.8a2 2 0 1 1-1.8 2.9"></path>
+          </g>
+        `;
+        break;
+      case "exceptional":
+        glyph = svg`
+          <path d="M12 3.8 21 19.6H3L12 3.8Z" fill="none" stroke="#f87171" stroke-width="2" stroke-linejoin="round"></path>
+          <line x1="12" y1="9.5" x2="12" y2="14.3" stroke="#f87171" stroke-width="2" stroke-linecap="round"></line>
+          <circle cx="12" cy="17" r="1.15" fill="#f87171"></circle>
+        `;
+        break;
+      case "partlycloudy":
+      default:
+        glyph = svg`
+          <circle cx="9.2" cy="9.2" r="3.6" fill="#fbbf24"></circle>
+          <g stroke="#fbbf24" stroke-width="1.8" stroke-linecap="round">
+            <line x1="9.2" y1="2.8" x2="9.2" y2="4.2"></line>
+            <line x1="2.8" y1="9.2" x2="4.2" y2="9.2"></line>
+            <line x1="4.7" y1="4.7" x2="5.7" y2="5.7"></line>
+            <line x1="13.7" y1="4.7" x2="12.7" y2="5.7"></line>
+          </g>
+          <path d="M8.5 18.8h9.2a3 3 0 0 0 .4-5.97 4.4 4.4 0 0 0-8.2-1.1A3.4 3.4 0 0 0 8.5 18.8Z" fill="#94a3b8"></path>
+        `;
+        break;
+    }
+
+    return svg`
+      <g transform="translate(${tx}, ${ty}) scale(${sc})" aria-hidden="true">${glyph}</g>
+    `;
+  }
+
+  _renderForecastChart(series, tempUnit, precipUnit = "in") {
     if (!series.length) {
       return html`<div class="empty-msg">Forecast data loading…</div>`;
     }
+    const attr = this._chartAttr;
     const W = 380;
-    const H = 158;
-    const padL = 26;
-    const padR = 26;
-    const topY = 30;
-    const botY = 114;
     const n = series.length;
+    const padL = n > 8 ? 20 : 26;
+    const padR = n > 8 ? 20 : 26;
+    const topY = 28;
+    const botY = 108;
+    const hasSubRow = n <= 8;
+    const precipLabels = series.map((s) => formatPrecipAmount(s.precip, precipUnit, true));
+    const hasPrecipRow = attr === "temperature_and_precipitation" && precipLabels.some(Boolean);
+    const iconSize = n <= 8 ? 20 : 16;
+    const iconY = botY + 14;
+    const labelY = botY + 36;
+    const subY = botY + 52;
+    const precipY = hasSubRow ? botY + 67 : botY + 51;
+    const H = hasPrecipRow ? precipY + 6 : hasSubRow ? subY + 6 : labelY + 6;
     const stepX = n > 1 ? (W - padL - padR) / (n - 1) : 0;
     const xOf = (i) => (n === 1 ? W / 2 : padL + i * stepX);
-    const attr = this._chartAttr;
 
     let primary = series.map((s) => s.val);
     let secondary = series.map((s) => s.val2);
@@ -1307,6 +1553,11 @@ class PassableWeatherCard extends LitElement {
     let unit = "°";
     let barColor = "var(--m3-cool)";
     let barLabel = (v) => (v > 0 ? `${v}%` : "");
+    if (attr === "temperature_and_precipitation" && series.every((s) => s.pop === 0) && hasPrecipRow) {
+      const maxPrecip = Math.max(...series.map((s) => Number(s.precip || 0)), 0.01);
+      bars = series.map((s) => (Number(s.precip || 0) / maxPrecip) * 100);
+      barLabel = () => "";
+    }
     let stops = series
       .map((s, i) => svg`<stop offset="${(i / Math.max(1, n - 1)) * 100}%" stop-color="${this.config.use_color_thresholds !== false ? tempColor(s.val, tempUnit) : "var(--m3-primary)"}"></stop>`)
     let areaColor = "var(--m3-primary)";
@@ -1396,12 +1647,12 @@ class PassableWeatherCard extends LitElement {
         )}
 
         ${bars.map((v, i) => {
-          const bh = (clamp(v, 0, 100) / 100) * 42;
+          const bh = (clamp(v, 0, 100) / 100) * 40;
           const lbl = barLabel(v, i);
           return svg`
             <g @click=${() => (this._selectedSlot = i)} style="cursor:pointer;">
               ${bh > 0 ? svg`<rect x="${(xOf(i) - barW / 2).toFixed(1)}" y="${(botY - bh).toFixed(1)}" width="${barW}" height="${bh.toFixed(1)}" rx="4" fill="${barColor}" opacity="${i === this._selectedSlot ? "0.42" : "0.22"}"></rect>` : ""}
-              ${lbl ? svg`<text x="${xOf(i)}" y="${(botY - Math.max(bh, 4) - 5).toFixed(1)}" text-anchor="middle" font-size="13" font-weight="700" fill="${barColor}">${lbl}</text>` : ""}
+              ${lbl ? svg`<text x="${xOf(i)}" y="${(botY - Math.max(bh, 4) - 5).toFixed(1)}" text-anchor="middle" font-size="${n > 8 ? "10.5" : "12.5"}" font-weight="700" fill="${barColor}">${lbl}</text>` : ""}
             </g>
           `;
         })}
@@ -1415,6 +1666,8 @@ class PassableWeatherCard extends LitElement {
           const cy = yOf(primary[i]);
           const isSel = i === this._selectedSlot;
           const showLbl = n <= 8 || i % 2 === 0 || isSel;
+          const meta = CONDITION_META[s.condition] || CONDITION_META.partlycloudy;
+          const precipTitle = precipLabels[i] ? ` · ${formatPrecipAmount(s.precip, precipUnit, false)}` : "";
           const ptText = attr === "pressure" ? primary[i].toFixed(1) : `${primary[i]}${unit}`;
           const dotColor = attr === "temperature_and_precipitation" && this.config.use_color_thresholds !== false
             ? tempColor(s.val, tempUnit)
@@ -1423,12 +1676,15 @@ class PassableWeatherCard extends LitElement {
             : "var(--m3-primary)";
           return svg`
             <g @click=${() => (this._selectedSlot = i)} style="cursor:pointer;">
+              <title>${s.label}: ${meta.label}${precipTitle}</title>
               <rect x="${cx - Math.max(18, stepX / 2)}" y="0" width="${Math.max(36, stepX)}" height="${H}" fill="transparent"></rect>
               ${isSel ? svg`<line x1="${cx}" y1="${topY - 4}" x2="${cx}" y2="${botY}" stroke="${dotColor}" stroke-width="1.5" opacity="0.45"></line>` : ""}
               <circle cx="${cx}" cy="${cy}" r="${isSel ? 6 : 4.2}" fill="var(--m3-surface-low)" stroke="${dotColor}" stroke-width="2.6"></circle>
               ${showLbl ? svg`<text x="${cx}" y="${(cy - 10).toFixed(1)}" text-anchor="middle" font-size="15.5" font-weight="800" fill="var(--m3-on-surface)">${ptText}</text>` : ""}
-              ${showLbl ? svg`<text x="${cx}" y="${H - 25}" text-anchor="middle" font-size="14.5" font-weight="${isSel ? "800" : "700"}" fill="${isSel ? "var(--m3-on-surface)" : "var(--m3-on-surface-variant)"}">${s.label}</text>` : ""}
-              ${n <= 8 ? svg`<text x="${cx}" y="${H - 7}" text-anchor="middle" font-size="13.5" font-weight="600" fill="var(--m3-on-surface-variant)">${attr === "temperature_and_precipitation" ? (this._timeframe === "daily" ? `${s.low}°` : `${s.hum}%`) : attr === "wind" ? `${s.wind}` : attr === "humidity" ? `${s.dew}°` : attr === "uv_clouds" ? (s.uv > 0 ? `UV ${s.uv}` : "") : attr === "solar" ? (s.cloud != null ? `${s.cloud}%` : "kWh") : ""}</text>` : ""}
+              ${this._renderConditionSvgIcon(s.condition, cx, iconY, iconSize)}
+              ${showLbl ? svg`<text x="${cx}" y="${labelY}" text-anchor="middle" font-size="${n <= 8 ? "14" : "13.5"}" font-weight="${isSel ? "800" : "700"}" fill="${isSel ? "var(--m3-on-surface)" : "var(--m3-on-surface-variant)"}">${s.label}</text>` : ""}
+              ${hasSubRow ? svg`<text x="${cx}" y="${subY}" text-anchor="middle" font-size="13" font-weight="600" fill="var(--m3-on-surface-variant)">${attr === "temperature_and_precipitation" ? (this._timeframe === "daily" ? `${s.low}°` : `${s.hum}%`) : attr === "wind" ? `${s.wind}` : attr === "humidity" ? `${s.dew}°` : attr === "uv_clouds" ? (s.uv > 0 ? `UV ${s.uv}` : "") : attr === "solar" ? (s.cloud != null ? `${s.cloud}%` : "kWh") : ""}</text>` : ""}
+              ${hasPrecipRow && precipLabels[i] ? svg`<text x="${cx}" y="${precipY}" text-anchor="middle" font-size="${n > 8 ? "10" : "12"}" font-weight="700" fill="var(--m3-cool)">${precipLabels[i]}</text>` : ""}
             </g>
           `;
         })}
@@ -1436,7 +1692,7 @@ class PassableWeatherCard extends LitElement {
     `;
   }
 
-  _renderForecastList(series, tempUnit) {
+  _renderForecastList(series, tempUnit, precipUnit = "in") {
     if (!series.length) return html`<div class="empty-msg">Forecast data loading…</div>`;
     const minT = Math.min(...series.map((s) => s.low ?? s.val));
     const maxT = Math.max(...series.map((s) => s.high ?? s.val));
@@ -1447,6 +1703,7 @@ class PassableWeatherCard extends LitElement {
           const left = (((s.low ?? s.val) - minT) / span) * 100;
           const width = Math.max(12, (((s.high ?? s.val) - (s.low ?? s.val)) / span) * 100);
           const meta = CONDITION_META[s.condition] || CONDITION_META.partlycloudy;
+          const precipStr = formatPrecipAmount(s.precip, precipUnit, true);
           return html`
             <button
               class="list-row ${idx === this._selectedSlot ? "selected" : ""}"
@@ -1455,7 +1712,15 @@ class PassableWeatherCard extends LitElement {
               <span class="list-day">${s.label}</span>
               <ha-icon .icon=${meta.icon} style="color:${meta.color};--mdc-icon-size:18px;"></ha-icon>
               <span class="list-pop" style="color:${this._chartAttr === "solar" ? "var(--m3-warn)" : "var(--m3-cool)"};">
-                ${this._chartAttr === "solar" ? (s.solar != null ? `${s.solar}` : "—") : s.pop > 0 ? `${s.pop}%` : "—"}
+                ${this._chartAttr === "solar"
+                  ? s.solar != null ? `${s.solar}` : "—"
+                  : s.pop > 0 && precipStr
+                  ? html`<span>${s.pop}%</span><span class="list-precip-amt">${precipStr}</span>`
+                  : s.pop > 0
+                  ? html`<span>${s.pop}%</span>`
+                  : precipStr
+                  ? html`<span class="list-precip-amt">${precipStr}</span>`
+                  : "—"}
               </span>
               <div class="list-bar-wrap">
                 <span class="list-temp-lo">${s.low}°</span>
@@ -2219,6 +2484,7 @@ class PassableWeatherCard extends LitElement {
 
     const attrs = wObj.attributes || {};
     const tempUnit = attrs.temperature_unit || "°F";
+    const precipUnit = attrs.precipitation_unit || (String(tempUnit).includes("C") ? "mm" : "in");
     const overrideObj = this.config.temperature_entity ? this.hass.states[this.config.temperature_entity] : null;
     const rawTemp = overrideObj && !isNaN(parseFloat(overrideObj.state))
       ? parseFloat(overrideObj.state)
@@ -2444,28 +2710,35 @@ class PassableWeatherCard extends LitElement {
                 `}
 
             ${this.config.show_inspector_bar === true && sel
-              ? html`
-                  <div class="inspector-bar">
-                    <strong>${sel.label}</strong>
-                    ${this._chartAttr === "temperature_and_precipitation"
-                      ? html`<span>${this._timeframe === "daily" ? `H ${sel.high}° / L ${sel.low}°` : `${sel.val}° (Feels ${sel.val2}°)`}</span><span style="color:var(--m3-cool);">Precip ${sel.pop}%</span>`
-                      : this._chartAttr === "wind"
-                      ? html`<span>Wind ${sel.wind}</span><span style="color:var(--m3-warn);">Gusts ${sel.gust}</span>`
-                      : this._chartAttr === "humidity"
-                      ? html`<span style="color:var(--m3-cool);">Hum ${sel.hum}%</span><span>Dew ${sel.dew}°</span>`
-                      : this._chartAttr === "uv_clouds"
-                      ? html`<span style="color:var(--m3-warn);">UV ${sel.uv}</span><span>Clouds ${sel.cloud}%</span>`
-                      : this._chartAttr === "solar"
-                      ? html`<span style="color:var(--m3-warn);">Solar ${sel.solar ?? "--"} kWh</span><span>Clouds ${sel.cloud}%</span>`
-                      : html`<span>${sel.press ?? "--"} ${attrs.pressure_unit || "inHg"}</span><span>${(CONDITION_META[sel.condition] || CONDITION_META.partlycloudy).label}</span>`}
-                  </div>
-                `
+              ? (() => {
+                  const selMeta = CONDITION_META[sel.condition] || CONDITION_META.partlycloudy;
+                  const selPrecip = formatPrecipAmount(sel.precip, precipUnit, false);
+                  return html`
+                    <div class="inspector-bar">
+                      <span class="inspector-lead">
+                        <ha-icon .icon=${selMeta.icon} style="color:${selMeta.color};--mdc-icon-size:16px;"></ha-icon>
+                        <strong>${sel.label}</strong>
+                      </span>
+                      ${this._chartAttr === "temperature_and_precipitation"
+                        ? html`<span>${this._timeframe === "daily" ? `H ${sel.high}° / L ${sel.low}°` : `${sel.val}° (Feels ${sel.val2}°)`}</span><span style="color:var(--m3-cool);">${sel.pop === 0 && selPrecip ? `Precip ${selPrecip}` : `Precip ${sel.pop}%${selPrecip ? ` · ${selPrecip}` : ""}`}</span>`
+                        : this._chartAttr === "wind"
+                        ? html`<span>Wind ${sel.wind}</span><span style="color:var(--m3-warn);">Gusts ${sel.gust}</span>`
+                        : this._chartAttr === "humidity"
+                        ? html`<span style="color:var(--m3-cool);">Hum ${sel.hum}%</span><span>Dew ${sel.dew}°</span>`
+                        : this._chartAttr === "uv_clouds"
+                        ? html`<span style="color:var(--m3-warn);">UV ${sel.uv}</span><span>Clouds ${sel.cloud}%</span>`
+                        : this._chartAttr === "solar"
+                        ? html`<span style="color:var(--m3-warn);">Solar ${sel.solar ?? "--"} kWh</span><span>Clouds ${sel.cloud}%</span>`
+                        : html`<span>${sel.press ?? "--"} ${attrs.pressure_unit || "inHg"}</span><span>${selMeta.label}</span>`}
+                    </div>
+                  `;
+                })()
               : ""}
 
             <div class="forecast-visual">
               ${this._viewMode === "list"
-                ? this._renderForecastList(series, tempUnit)
-                : this._renderForecastChart(series, tempUnit)}
+                ? this._renderForecastList(series, tempUnit, precipUnit)
+                : this._renderForecastChart(series, tempUnit, precipUnit)}
             </div>
           </div>
 
@@ -2938,6 +3211,11 @@ class PassableWeatherCard extends LitElement {
         font-size: 12px;
         font-variant-numeric: tabular-nums;
       }
+      .inspector-lead {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
       .forecast-visual {
         flex: 1 1 auto;
         min-height: 0;
@@ -2969,7 +3247,20 @@ class PassableWeatherCard extends LitElement {
         border-color: var(--m3-primary);
       }
       .list-day { width: 42px; text-align: left; font-weight: 700; flex-shrink: 0; }
-      .list-pop { width: 38px; text-align: left; font-weight: 600; flex-shrink: 0; }
+      .list-pop {
+        width: 48px;
+        text-align: left;
+        font-weight: 600;
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        line-height: 1.15;
+      }
+      .list-precip-amt {
+        font-size: 10.5px;
+        font-weight: 700;
+        opacity: 0.88;
+      }
       .list-bar-wrap { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; }
       .list-temp-lo { width: 28px; text-align: right; color: var(--m3-on-surface-variant); }
       .list-temp-hi { width: 28px; text-align: left; font-weight: 700; }

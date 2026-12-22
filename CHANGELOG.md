@@ -5,6 +5,13 @@ All notable changes to **Passable Weather Card** will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-22
+
+### Added
+- **Forecast Condition Icons**: Added crisp native inline SVG weather condition icons (all 15 Home Assistant conditions) for every day and hour slot in the forecast chart (with accessible `<title>` tooltips) and alongside the selected slot label in the optional inspector bar.
+- **Total Expected Precipitation Amounts**: Daily forecasts and grouped hourly buckets (`1h / 3h / 4h`) now extract and aggregate total `precipitation` amounts (formatted in the weather entity's `precipitation_unit`, e.g., `in`, `mm`, or `cm`, suppressing zero/trace values) across the **Chart** (with automatic fallback bar scaling when a provider omits probability), **List**, and **Inspector Bar**.
+- **Severity-Aware Condition Grouping**: Grouped hourly blocks and synthesized daily summaries now pick the highest-severity active precipitation/storm condition (e.g., `rainy`, `snowy`, `lightning-rainy`) so icons accurately match precipitation bars and totals.
+
 ## [1.1.1] - 2026-12-21
 
 ### Added
