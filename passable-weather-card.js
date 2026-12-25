@@ -9,7 +9,7 @@
  * astronomy, and optional Passable ecosystem hooks (Smart Climate, Storm Watch, Solar Forecast).
  */
 
-const CARD_VERSION = "1.2.0";
+const CARD_VERSION = "1.3.0";
 
 const LitElement = Object.getPrototypeOf(
   customElements.get("ha-panel-lovelace") ||
@@ -928,11 +928,13 @@ class PassableWeatherCard extends LitElement {
         .map((d, idx) => {
           const dt = new Date(d.datetime);
           const lbl = isNaN(dt.getTime()) ? `D${idx + 1}` : dt.toLocaleDateString([], { weekday: "short" });
+          const dateLabel = isNaN(dt.getTime()) ? "" : `${dt.getMonth() + 1}/${dt.getDate()}`;
           const rawPrecip = d.precipitation != null && d.precipitation !== "" && !isNaN(Number(d.precipitation))
             ? Number(d.precipitation)
             : null;
           return {
             label: lbl,
+            dateLabel,
             datetime: d.datetime,
             condition: d.condition || "partlycloudy",
             high: d.temperature != null ? Math.round(d.temperature) : null,
@@ -977,6 +979,7 @@ class PassableWeatherCard extends LitElement {
       const precipTotal = precipVals.length ? Number(precipVals.reduce((a, b) => a + b, 0).toFixed(2)) : null;
       out.push({
         label: formatHourShort(dt0),
+        dateLabel: "",
         datetime: chunk[0].datetime,
         condition: pickRepresentativeCondition(chunk),
         high: Math.round(avg((x) => x.temperature)),
@@ -1536,14 +1539,16 @@ class PassableWeatherCard extends LitElement {
     const topY = 28;
     const botY = 108;
     const hasSubRow = n <= 8;
+    const hasDateRow = this._timeframe === "daily" && series.some((s) => s.dateLabel);
     const precipLabels = series.map((s) => formatPrecipAmount(s.precip, precipUnit, true));
     const hasPrecipRow = attr === "temperature_and_precipitation" && precipLabels.some(Boolean);
-    const iconSize = n <= 8 ? 20 : 16;
-    const iconY = botY + 14;
-    const labelY = botY + 36;
-    const subY = botY + 52;
-    const precipY = hasSubRow ? botY + 67 : botY + 51;
-    const H = hasPrecipRow ? precipY + 6 : hasSubRow ? subY + 6 : labelY + 6;
+    const iconSize = n <= 8 ? 30 : 22;
+    const iconY = botY + (n <= 8 ? 19 : 15);
+    const labelY = botY + (n <= 8 ? 48 : 40);
+    const dateY = labelY + 14;
+    const subY = (hasDateRow ? dateY : labelY) + 16;
+    const precipY = (hasSubRow ? subY : (hasDateRow ? dateY : labelY)) + 15;
+    const H = (hasPrecipRow ? precipY : hasSubRow ? subY : hasDateRow ? dateY : labelY) + 8;
     const stepX = n > 1 ? (W - padL - padR) / (n - 1) : 0;
     const xOf = (i) => (n === 1 ? W / 2 : padL + i * stepX);
 
@@ -1676,13 +1681,14 @@ class PassableWeatherCard extends LitElement {
             : "var(--m3-primary)";
           return svg`
             <g @click=${() => (this._selectedSlot = i)} style="cursor:pointer;">
-              <title>${s.label}: ${meta.label}${precipTitle}</title>
+              <title>${s.label}${s.dateLabel ? ` (${s.dateLabel})` : ""}: ${meta.label}${precipTitle}</title>
               <rect x="${cx - Math.max(18, stepX / 2)}" y="0" width="${Math.max(36, stepX)}" height="${H}" fill="transparent"></rect>
               ${isSel ? svg`<line x1="${cx}" y1="${topY - 4}" x2="${cx}" y2="${botY}" stroke="${dotColor}" stroke-width="1.5" opacity="0.45"></line>` : ""}
               <circle cx="${cx}" cy="${cy}" r="${isSel ? 6 : 4.2}" fill="var(--m3-surface-low)" stroke="${dotColor}" stroke-width="2.6"></circle>
               ${showLbl ? svg`<text x="${cx}" y="${(cy - 10).toFixed(1)}" text-anchor="middle" font-size="15.5" font-weight="800" fill="var(--m3-on-surface)">${ptText}</text>` : ""}
               ${this._renderConditionSvgIcon(s.condition, cx, iconY, iconSize)}
               ${showLbl ? svg`<text x="${cx}" y="${labelY}" text-anchor="middle" font-size="${n <= 8 ? "14" : "13.5"}" font-weight="${isSel ? "800" : "700"}" fill="${isSel ? "var(--m3-on-surface)" : "var(--m3-on-surface-variant)"}">${s.label}</text>` : ""}
+              ${hasDateRow && showLbl && s.dateLabel ? svg`<text x="${cx}" y="${dateY}" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--m3-on-surface-variant)" opacity="0.85">${s.dateLabel}</text>` : ""}
               ${hasSubRow ? svg`<text x="${cx}" y="${subY}" text-anchor="middle" font-size="13" font-weight="600" fill="var(--m3-on-surface-variant)">${attr === "temperature_and_precipitation" ? (this._timeframe === "daily" ? `${s.low}°` : `${s.hum}%`) : attr === "wind" ? `${s.wind}` : attr === "humidity" ? `${s.dew}°` : attr === "uv_clouds" ? (s.uv > 0 ? `UV ${s.uv}` : "") : attr === "solar" ? (s.cloud != null ? `${s.cloud}%` : "kWh") : ""}</text>` : ""}
               ${hasPrecipRow && precipLabels[i] ? svg`<text x="${cx}" y="${precipY}" text-anchor="middle" font-size="${n > 8 ? "10" : "12"}" font-weight="700" fill="var(--m3-cool)">${precipLabels[i]}</text>` : ""}
             </g>
@@ -1709,8 +1715,11 @@ class PassableWeatherCard extends LitElement {
               class="list-row ${idx === this._selectedSlot ? "selected" : ""}"
               @click=${() => (this._selectedSlot = idx)}
             >
-              <span class="list-day">${s.label}</span>
-              <ha-icon .icon=${meta.icon} style="color:${meta.color};--mdc-icon-size:18px;"></ha-icon>
+              <span class="list-day">
+                <span>${s.label}</span>
+                ${s.dateLabel ? html`<span class="list-date">${s.dateLabel}</span>` : ""}
+              </span>
+              <ha-icon .icon=${meta.icon} style="color:${meta.color};--mdc-icon-size:26px;"></ha-icon>
               <span class="list-pop" style="color:${this._chartAttr === "solar" ? "var(--m3-warn)" : "var(--m3-cool)"};">
                 ${this._chartAttr === "solar"
                   ? s.solar != null ? `${s.solar}` : "—"
@@ -2545,7 +2554,7 @@ class PassableWeatherCard extends LitElement {
           <div class="hero-row" role="button" tabindex="0" @click=${handleHeroClick} @keydown=${(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleHeroClick(); } }}>
             <div class="hero-left">
               <div class="icon-well" style="background:color-mix(in srgb, ${meta.color} 18%, transparent);color:${meta.color};">
-                <ha-icon .icon=${meta.icon} style="--mdc-icon-size:26px;"></ha-icon>
+                <ha-icon .icon=${meta.icon} style="--mdc-icon-size:34px;"></ha-icon>
                 ${priorityChips.length > 0
                   ? html`<span class="icon-corner-badge ${alertLayout === "badge" ? "always" : "narrow-fallback"} ${priorityChips[0].tone}">${priorityChips.length}</span>`
                   : ""}
@@ -2716,8 +2725,8 @@ class PassableWeatherCard extends LitElement {
                   return html`
                     <div class="inspector-bar">
                       <span class="inspector-lead">
-                        <ha-icon .icon=${selMeta.icon} style="color:${selMeta.color};--mdc-icon-size:16px;"></ha-icon>
-                        <strong>${sel.label}</strong>
+                        <ha-icon .icon=${selMeta.icon} style="color:${selMeta.color};--mdc-icon-size:20px;"></ha-icon>
+                        <strong>${sel.label}${sel.dateLabel ? ` ${sel.dateLabel}` : ""}</strong>
                       </span>
                       ${this._chartAttr === "temperature_and_precipitation"
                         ? html`<span>${this._timeframe === "daily" ? `H ${sel.high}° / L ${sel.low}°` : `${sel.val}° (Feels ${sel.val2}°)`}</span><span style="color:var(--m3-cool);">${sel.pop === 0 && selPrecip ? `Precip ${selPrecip}` : `Precip ${sel.pop}%${selPrecip ? ` · ${selPrecip}` : ""}`}</span>`
@@ -2909,9 +2918,9 @@ class PassableWeatherCard extends LitElement {
       }
       .icon-well {
         position: relative;
-        width: 44px;
-        height: 44px;
-        border-radius: 14px;
+        width: 52px;
+        height: 52px;
+        border-radius: 16px;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -3246,7 +3255,20 @@ class PassableWeatherCard extends LitElement {
         background: var(--m3-secondary-container);
         border-color: var(--m3-primary);
       }
-      .list-day { width: 42px; text-align: left; font-weight: 700; flex-shrink: 0; }
+      .list-day {
+        width: 48px;
+        text-align: left;
+        font-weight: 700;
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        line-height: 1.15;
+      }
+      .list-date {
+        font-size: 10.5px;
+        font-weight: 600;
+        color: var(--m3-on-surface-variant);
+      }
       .list-pop {
         width: 48px;
         text-align: left;

@@ -5,6 +5,12 @@ All notable changes to **Passable Weather Card** will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-25
+
+### Changed
+- **Larger Weather Icons**: Increased weather icon sizes across the hero well (`26px → 34px` in a `52×52` container), forecast chart SVGs (`20px → 30px` daily/8-slot, `16px → 22px` dense hourly), forecast list rows (`18px → 26px`), and the optional inspector bar (`16px → 20px`).
+- **Forecast Day Dates**: Added compact `M/D` dates beneath each daily weekday label in the forecast chart (with tooltip support), stacked in the forecast list view, and shown in the inspector bar.
+
 ## [1.2.0] - 2026-12-22
 
 ### Added
