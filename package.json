@@ -1,6 +1,6 @@
 {
   "name": "passable-weather-card",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Material 3 Expressive Home Assistant weather card with interactive Daily/Hourly forecast charts, native NEXRAD/MRMS radar with NWS polygons & lightning overlays, dual Sun/Moon astronomy, and optional ecosystem hooks.",
   "main": "passable-weather-card.js",
   "repository": {

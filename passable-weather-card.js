@@ -1,6 +1,6 @@
 /**
  * Passable Weather Card
- * Version: 1.4.0
+ * Version: 1.5.0
  * GitHub: https://github.com/GBear09/passable-weather-card
  *
  * Material 3 Expressive Home Assistant weather card aligned with the Passable card
@@ -9,7 +9,7 @@
  * astronomy, and optional Passable ecosystem hooks (Smart Climate, Storm Watch, Solar Forecast).
  */
 
-const CARD_VERSION = "1.4.0";
+const CARD_VERSION = "1.5.0";
 
 const LitElement = Object.getPrototypeOf(
   customElements.get("ha-panel-lovelace") ||
@@ -401,7 +401,8 @@ class PassableWeatherCard extends LitElement {
       _viewMode: { state: true },
       _chartAttr: { state: true },
       _selectedSlot: { state: true },
-      _selectedDay: { state: true },
+      _visibleDayKey: { state: true },
+      _unavailableDay: { state: true },
       _expandOpen: { state: true },
       _modalOpen: { state: true },
       _activeTab: { state: true },
@@ -440,8 +441,17 @@ class PassableWeatherCard extends LitElement {
     this._viewMode = "chart";
     this._chartAttr = "temperature_and_precipitation";
     this._selectedSlot = 0;
-    this._selectedDay = null;
+    this._visibleDayKey = null;
+    this._unavailableDay = null;
     this._lastDailySlot = 0;
+    this._hourlyScrollRatio = 0;
+    this._pendingScrollDayKey = null;
+    this._pendingScrollSmooth = false;
+    this._chartDragging = false;
+    this._chartDragMoved = false;
+    this._chartDragStartX = 0;
+    this._chartDragStartScrollLeft = 0;
+    this._sliderDragging = false;
     this._expandOpen = false;
     this._modalOpen = false;
     this._activeTab = "details";
@@ -596,6 +606,13 @@ class PassableWeatherCard extends LitElement {
     }
     if (this._modalOpen && this._activeTab === "radar" && this.config?.radar_mode === "embed") {
       this._mountEmbedRadar();
+    }
+    if (this._pendingScrollDayKey && this._timeframe === "hourly" && !this._unavailableDay) {
+      const targetKey = this._pendingScrollDayKey;
+      const smooth = this._pendingScrollSmooth;
+      this._pendingScrollDayKey = null;
+      this._pendingScrollSmooth = false;
+      requestAnimationFrame(() => this._scrollHourlyToDay(targetKey, smooth));
     }
   }
 
@@ -978,18 +995,30 @@ class PassableWeatherCard extends LitElement {
         });
     }
 
-    const allHourly = this._getHourlySeriesRaw();
-    const hourly = this._selectedDay?.key
-      ? allHourly.filter((pt) => localDayKey(pt.datetime) === this._selectedDay.key)
-      : allHourly.slice(0, 48);
-    if (!hourly.length) return [];
-    const maxSlots = this._selectedDay?.key ? 24 : 12;
+    const allHourly = this._getHourlySeriesRaw().slice(0, 168);
+    if (!allHourly.length) return [];
     const g = clamp(Number(this._hourlyGroup) || 4, 1, 6);
     const out = [];
-    for (let i = 0; i < hourly.length && out.length < maxSlots; i += g) {
-      const chunk = hourly.slice(i, i + g);
+    let i = 0;
+    let prevDayKey = null;
+    while (i < allHourly.length) {
+      const chunkDayKey = localDayKey(allHourly[i].datetime);
+      const chunk = [];
+      while (
+        i < allHourly.length &&
+        chunk.length < g &&
+        localDayKey(allHourly[i].datetime) === chunkDayKey
+      ) {
+        chunk.push(allHourly[i]);
+        i++;
+      }
+      if (!chunk.length) break;
       const avg = (fn) => chunk.reduce((s, x) => s + Number(fn(x) || 0), 0) / chunk.length;
       const dt0 = parseForecastDate(chunk[0].datetime);
+      const dayLabel = isNaN(dt0.getTime()) ? "" : dt0.toLocaleDateString([], { weekday: "short" });
+      const dateLabel = isNaN(dt0.getTime()) ? "" : `${dt0.getMonth() + 1}/${dt0.getDate()}`;
+      const isDayBoundary = chunkDayKey !== prevDayKey;
+      prevDayKey = chunkDayKey;
       let marker = null;
       if (this.config.show_sun_times !== false) {
         for (const p of chunk) {
@@ -1004,7 +1033,10 @@ class PassableWeatherCard extends LitElement {
       const precipTotal = precipVals.length ? Number(precipVals.reduce((a, b) => a + b, 0).toFixed(2)) : null;
       out.push({
         label: formatHourShort(dt0),
-        dateLabel: "",
+        dayKey: chunkDayKey,
+        dayLabel,
+        dateLabel,
+        isDayBoundary,
         datetime: chunk[0].datetime,
         condition: pickRepresentativeCondition(chunk),
         high: Math.round(avg((x) => x.temperature)),
@@ -1351,26 +1383,191 @@ class PassableWeatherCard extends LitElement {
     this.dispatchEvent(ev);
   }
 
+  _getHourlyDays(series) {
+    const days = [];
+    const seen = new Set();
+    series.forEach((s, idx) => {
+      if (!s.dayKey || seen.has(s.dayKey)) return;
+      seen.add(s.dayKey);
+      days.push({
+        key: s.dayKey,
+        label: s.dayLabel || "",
+        dateLabel: s.dateLabel || "",
+        firstIdx: idx,
+      });
+    });
+    return days;
+  }
+
+  _scrollHourlyToDay(dayKey, smooth = false) {
+    const series = this._getForecastSeries();
+    if (!series.length) return;
+    const targetIdx = Math.max(0, series.findIndex((s) => s.dayKey === dayKey));
+    this._visibleDayKey = series[targetIdx]?.dayKey || dayKey;
+
+    if (this._viewMode === "chart") {
+      const scrollEl = this.shadowRoot?.querySelector(".forecast-chart-scroll");
+      if (!scrollEl) return;
+      const maxScroll = Math.max(0, scrollEl.scrollWidth - scrollEl.clientWidth);
+      const n = series.length;
+      const padL = 28;
+      const padR = 28;
+      const slotStep = 56;
+      const W = n > 7 ? padL + padR + (n - 1) * slotStep : 380;
+      const targetX = ((padL + targetIdx * slotStep - 24) / W) * scrollEl.scrollWidth;
+      const nextLeft = clamp(targetX, 0, maxScroll);
+      scrollEl.scrollTo({ left: nextLeft, behavior: smooth ? "smooth" : "auto" });
+      this._hourlyScrollRatio = maxScroll > 0 ? nextLeft / maxScroll : 0;
+      const slider = this.shadowRoot?.querySelector(".hourly-slider");
+      if (slider) slider.value = String(Math.round(this._hourlyScrollRatio * 1000));
+      return;
+    }
+
+    if (this._viewMode === "list") {
+      const listEl = this.shadowRoot?.querySelector(".forecast-list");
+      const targetEl = listEl?.querySelector(`[data-day-key="${dayKey}"]`);
+      if (listEl && targetEl) {
+        listEl.scrollTo({
+          top: Math.max(0, targetEl.offsetTop - listEl.offsetTop),
+          behavior: smooth ? "smooth" : "auto",
+        });
+      }
+    }
+  }
+
+  _syncVisibleDayFromScroll(scrollEl, series) {
+    if (!scrollEl || !series.length) return;
+    const maxScroll = Math.max(0, scrollEl.scrollWidth - scrollEl.clientWidth);
+    const ratio = maxScroll > 0 ? clamp(scrollEl.scrollLeft / maxScroll, 0, 1) : 0;
+    this._hourlyScrollRatio = ratio;
+    if (!this._sliderDragging) {
+      const slider = this.shadowRoot?.querySelector(".hourly-slider");
+      if (slider) slider.value = String(Math.round(ratio * 1000));
+    }
+    const padL = 28;
+    const slotStep = 56;
+    const n = series.length;
+    const W = n > 7 ? padL * 2 + (n - 1) * slotStep : 380;
+    const svgX = ((scrollEl.scrollLeft + scrollEl.clientWidth * 0.25) / Math.max(1, scrollEl.scrollWidth)) * W;
+    const idx = clamp(Math.round((svgX - padL) / slotStep), 0, n - 1);
+    const nextKey = series[idx]?.dayKey;
+    if (nextKey && nextKey !== this._visibleDayKey) {
+      this._visibleDayKey = nextKey;
+    }
+  }
+
+  _onHourlySliderInput(e, series) {
+    const ratio = clamp(Number(e.target.value) / 1000, 0, 1);
+    this._hourlyScrollRatio = ratio;
+    const scrollEl = this.shadowRoot?.querySelector(".forecast-chart-scroll");
+    if (!scrollEl || !series.length) return;
+    const maxScroll = Math.max(0, scrollEl.scrollWidth - scrollEl.clientWidth);
+    scrollEl.scrollLeft = ratio * maxScroll;
+    const padL = 28;
+    const slotStep = 56;
+    const n = series.length;
+    const W = n > 7 ? padL * 2 + (n - 1) * slotStep : 380;
+    const svgX = ((scrollEl.scrollLeft + scrollEl.clientWidth * 0.25) / Math.max(1, scrollEl.scrollWidth)) * W;
+    const idx = clamp(Math.round((svgX - padL) / slotStep), 0, n - 1);
+    const nextKey = series[idx]?.dayKey;
+    if (nextKey && nextKey !== this._visibleDayKey) {
+      this._visibleDayKey = nextKey;
+    }
+  }
+
+  _onHourlyChartPointerDown(e) {
+    if (e.pointerType !== "mouse") return;
+    this._chartDragging = true;
+    this._chartDragMoved = false;
+    this._chartDragStartX = e.clientX;
+    this._chartDragStartScrollLeft = e.currentTarget.scrollLeft;
+  }
+
+  _onHourlyChartPointerMove(e) {
+    if (!this._chartDragging) return;
+    const dx = e.clientX - this._chartDragStartX;
+    if (Math.abs(dx) > 5) {
+      this._chartDragMoved = true;
+      e.currentTarget.scrollLeft = this._chartDragStartScrollLeft - dx;
+    }
+  }
+
+  _onHourlyChartPointerUp() {
+    this._chartDragging = false;
+  }
+
+  _onHourlyChartWheel(e) {
+    const el = e.currentTarget;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    if (maxScroll <= 0) return;
+    if (
+      Math.abs(e.deltaY) > Math.abs(e.deltaX) &&
+      ((e.deltaY > 0 && el.scrollLeft < maxScroll) || (e.deltaY < 0 && el.scrollLeft > 0))
+    ) {
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    }
+  }
+
+  _onHourlyListScroll(e) {
+    const listEl = e.currentTarget;
+    const dividers = Array.from(listEl.querySelectorAll(".list-day-divider"));
+    if (!dividers.length) return;
+    let active = dividers[0].getAttribute("data-day-key");
+    const threshold = listEl.scrollTop + 24;
+    for (const div of dividers) {
+      if (div.offsetTop - listEl.offsetTop <= threshold) {
+        active = div.getAttribute("data-day-key");
+      } else {
+        break;
+      }
+    }
+    if (active && active !== this._visibleDayKey) {
+      this._visibleDayKey = active;
+    }
+  }
+
   _handleSlotClick(slot, idx) {
+    if (this._chartDragMoved) {
+      this._chartDragMoved = false;
+      return;
+    }
     if (this._timeframe === "daily" && slot?.datetime) {
       const dayKey = slot.dayKey || localDayKey(slot.datetime);
       if (dayKey) {
         this._fireHaptic("light");
         this._lastDailySlot = idx;
-        this._selectedDay = {
-          key: dayKey,
-          label: slot.label || "",
-          dateLabel: slot.dateLabel || "",
-        };
+        const allHourly = this._getHourlySeriesRaw().slice(0, 168);
+        const hasDay = allHourly.some((pt) => localDayKey(pt.datetime) === dayKey);
         this._timeframe = "hourly";
-        this._selectedSlot = 0;
         if (this._chartAttr === "solar") {
           this._chartAttr = "temperature_and_precipitation";
+        }
+        if (hasDay) {
+          this._unavailableDay = null;
+          this._visibleDayKey = dayKey;
+          this._pendingScrollDayKey = dayKey;
+          this._pendingScrollSmooth = false;
+          const nextSeries = this._getForecastSeries();
+          const targetIdx = nextSeries.findIndex((s) => s.dayKey === dayKey);
+          this._selectedSlot = targetIdx >= 0 ? targetIdx : 0;
+        } else {
+          this._unavailableDay = {
+            key: dayKey,
+            label: slot.label || "",
+            dateLabel: slot.dateLabel || "",
+          };
+          this._visibleDayKey = null;
+          this._pendingScrollDayKey = null;
+          this._selectedSlot = 0;
         }
         return;
       }
     }
     this._selectedSlot = idx;
+    if (this._timeframe === "hourly" && slot?.dayKey) {
+      this._visibleDayKey = slot.dayKey;
+    }
   }
 
   _renderConditionEffects(condition) {
@@ -1595,28 +1792,29 @@ class PassableWeatherCard extends LitElement {
   }
 
   _renderForecastEmptyState() {
-    if (this._timeframe === "hourly" && this._selectedDay) {
+    if (this._timeframe === "hourly" && this._unavailableDay) {
       return html`
         <div class="empty-msg">
           <div>
-            Hourly forecast unavailable for ${this._selectedDay.label}${this._selectedDay.dateLabel ? ` (${this._selectedDay.dateLabel})` : ""}.
+            Hourly forecast unavailable for ${this._unavailableDay.label}${this._unavailableDay.dateLabel ? ` (${this._unavailableDay.dateLabel})` : ""}.
           </div>
           <div class="empty-actions">
             <button
               class="pill-chip info"
               @click=${() => {
                 this._timeframe = "daily";
-                this._selectedDay = null;
+                this._unavailableDay = null;
                 this._selectedSlot = this._lastDailySlot || 0;
               }}
             >Back to Daily</button>
             <button
               class="pill-chip neutral"
               @click=${() => {
-                this._selectedDay = null;
+                this._unavailableDay = null;
+                this._visibleDayKey = null;
                 this._selectedSlot = 0;
               }}
-            >Next Hours</button>
+            >Available Hours</button>
           </div>
         </div>
       `;
@@ -1625,14 +1823,20 @@ class PassableWeatherCard extends LitElement {
   }
 
   _renderForecastChart(series, tempUnit, precipUnit = "in") {
+    if (this._timeframe === "hourly" && this._unavailableDay) {
+      return this._renderForecastEmptyState();
+    }
     if (!series.length) {
       return this._renderForecastEmptyState();
     }
     const attr = this._chartAttr;
-    const W = 380;
     const n = series.length;
-    const padL = n > 8 ? 20 : 26;
-    const padR = n > 8 ? 20 : 26;
+    const isHourly = this._timeframe === "hourly";
+    const isScrollable = isHourly && n > 7;
+    const slotStep = 56;
+    const padL = isHourly ? 28 : 26;
+    const padR = isHourly ? 28 : 26;
+    const W = isScrollable ? padL + padR + (n - 1) * slotStep : 380;
     const precipLabels = series.map((s) => formatPrecipAmount(s.precip, precipUnit, true));
     const hasPrecipRow = attr === "temperature_and_precipitation" && precipLabels.some(Boolean);
 
@@ -1642,10 +1846,12 @@ class PassableWeatherCard extends LitElement {
     let unit = "°";
     let barColor = "var(--m3-cool)";
     let barLabel = (v) => (v > 0 ? `${v}%` : "");
-    if (attr === "temperature_and_precipitation" && series.every((s) => s.pop === 0) && hasPrecipRow) {
-      const maxPrecip = Math.max(...series.map((s) => Number(s.precip || 0)), 0.01);
-      bars = series.map((s) => (Number(s.precip || 0) / maxPrecip) * 100);
+    if (attr === "temperature_and_precipitation") {
       barLabel = () => "";
+      if (series.every((s) => s.pop === 0) && hasPrecipRow) {
+        const maxPrecip = Math.max(...series.map((s) => Number(s.precip || 0)), 0.01);
+        bars = series.map((s) => (Number(s.precip || 0) / maxPrecip) * 100);
+      }
     }
     let stops = series
       .map((s, i) => svg`<stop offset="${(i / Math.max(1, n - 1)) * 100}%" stop-color="${this.config.use_color_thresholds !== false ? tempColor(s.val, tempUnit) : "var(--m3-primary)"}"></stop>`);
@@ -1693,35 +1899,43 @@ class PassableWeatherCard extends LitElement {
 
     const showInlineLow =
       attr === "temperature_and_precipitation" &&
-      this._timeframe === "daily" &&
+      !isHourly &&
       Array.isArray(secondary) &&
       secondary.length === n;
-    if (showInlineLow) {
-      barLabel = () => "";
-    }
+    const hasPopRow = attr === "temperature_and_precipitation" && series.some((s) => s.pop > 0);
+    const hasSubRow =
+      attr !== "pressure" &&
+      !showInlineLow &&
+      !(attr === "temperature_and_precipitation" && (hasPopRow || hasPrecipRow));
 
-    const iconSize = n <= 8 ? 30 : 22;
-    const iconY = n <= 8 ? 17 : 13;
+    const hasDayHeader = isHourly && series.some((s) => s.isDayBoundary);
+    const dayHeaderH = hasDayHeader ? 18 : 0;
+    const iconSize = 30;
+    const iconY = dayHeaderH + 17;
     const iconBottom = iconY + iconSize / 2;
     const hasSunMarker = series.some((s) => s.marker);
-    const sunLabelY = iconBottom + 13;
+    const sunLabelY = iconBottom + 12;
     const sunLineTopY = sunLabelY + 4;
-    const plotTopY = iconBottom + 28 + (hasSunMarker ? 12 : 0);
-    const plotBotY = plotTopY + (showInlineLow ? 64 : 74);
+    const plotTopY = iconBottom + 26 + (hasSunMarker ? 11 : 0);
+    const plotBotY = plotTopY + (showInlineLow ? 64 : 68);
     const botY = showInlineLow ? plotBotY + 24 : plotBotY;
-    const hasDateRow = this._timeframe === "daily" && series.some((s) => s.dateLabel);
-    const hasSubRow = n <= 8 && !showInlineLow && attr !== "pressure";
-    const hasPopRow = showInlineLow && series.some((s) => s.pop > 0);
-    const labelY = botY + 18;
+    const hasDateRow = !isHourly && series.some((s) => s.dateLabel);
+    const labelY = botY + 17;
     const dateY = labelY + 14;
     let cursorY = hasDateRow ? dateY : labelY;
-    const subY = hasSubRow ? (cursorY += 16) : cursorY;
+    const subY = hasSubRow ? (cursorY += 15) : cursorY;
     const popY = hasPopRow ? (cursorY += 15) : cursorY;
-    const precipY = hasPrecipRow ? (cursorY += 15) : cursorY;
-    const H = cursorY + 8;
+    const precipY = hasPrecipRow ? (cursorY += 14) : cursorY;
+    const H = cursorY + 7;
 
     const stepX = n > 1 ? (W - padL - padR) / (n - 1) : 0;
     const xOf = (i) => (n === 1 ? W / 2 : padL + i * stepX);
+    const boundaryIndices = hasDayHeader
+      ? series.reduce((acc, s, idx) => {
+          if (s.isDayBoundary) acc.push(idx);
+          return acc;
+        }, [])
+      : [];
     const lowStops = showInlineLow
       ? series.map(
           (s, i) =>
@@ -1751,8 +1965,14 @@ class PassableWeatherCard extends LitElement {
     const barW = Math.max(14, Math.min(30, stepX * 0.56));
     const maxBarH = showInlineLow ? 34 : 40;
 
-    return html`
-      <svg viewBox="0 0 ${W} ${H}" class="forecast-svg" role="img" aria-label="Weather forecast chart">
+    const chartSvg = html`
+      <svg
+        viewBox="0 0 ${W} ${H}"
+        class="forecast-svg ${isScrollable ? "scrollable" : ""}"
+        style="${isScrollable ? `width:${((W / 380) * 100).toFixed(2)}%;height:auto;` : ""}"
+        role="img"
+        aria-label="${isHourly ? "Hourly weather forecast chart" : "Weather forecast chart"}"
+      >
         <defs>
           <linearGradient id="pwcLineGrad" x1="0%" y1="0%" x2="100%" y2="0%">${stops}</linearGradient>
           ${showInlineLow
@@ -1763,6 +1983,22 @@ class PassableWeatherCard extends LitElement {
             <stop offset="100%" stop-color="${areaColor}" stop-opacity="0"></stop>
           </linearGradient>
         </defs>
+
+        ${boundaryIndices.map((bIdx, pos) => {
+          const bx = bIdx === 0 ? Math.max(8, xOf(0) - 20) : xOf(bIdx) - stepX / 2;
+          const nextB = boundaryIndices[pos + 1];
+          const hasRoom = bIdx > 0 || nextB == null || nextB - bIdx >= 2;
+          return svg`
+            <g>
+              ${bIdx > 0
+                ? svg`<line x1="${bx.toFixed(1)}" y1="2" x2="${bx.toFixed(1)}" y2="${botY + 18}" stroke="var(--m3-outline-variant)" stroke-width="1" stroke-dasharray="3 3" opacity="0.85"></line>`
+                : ""}
+              ${hasRoom
+                ? svg`<text x="${(bIdx === 0 ? bx : bx + 6).toFixed(1)}" y="13" text-anchor="start" font-size="11.5" font-weight="800" fill="var(--m3-primary)">${series[bIdx].dayLabel} ${series[bIdx].dateLabel}</text>`
+                : ""}
+            </g>
+          `;
+        })}
 
         <line x1="${padL - 8}" y1="${botY}" x2="${W - padR + 8}" y2="${botY}" stroke="var(--m3-outline-variant)" stroke-width="1"></line>
 
@@ -1783,7 +2019,7 @@ class PassableWeatherCard extends LitElement {
           return svg`
             <g @click=${() => this._handleSlotClick(series[i], i)} style="cursor:pointer;">
               ${bh > 0 ? svg`<rect x="${(xOf(i) - barW / 2).toFixed(1)}" y="${(botY - bh).toFixed(1)}" width="${barW}" height="${bh.toFixed(1)}" rx="4" fill="${barColor}" opacity="${i === this._selectedSlot ? "0.42" : "0.22"}"></rect>` : ""}
-              ${lbl ? svg`<text x="${xOf(i)}" y="${(botY - Math.max(bh, 4) - 5).toFixed(1)}" text-anchor="middle" font-size="${n > 8 ? "10.5" : "12.5"}" font-weight="700" fill="${barColor}">${lbl}</text>` : ""}
+              ${lbl ? svg`<text x="${xOf(i)}" y="${(botY - Math.max(bh, 4) - 5).toFixed(1)}" text-anchor="middle" font-size="12.5" font-weight="700" fill="${barColor}">${lbl}</text>` : ""}
             </g>
           `;
         })}
@@ -1797,11 +2033,11 @@ class PassableWeatherCard extends LitElement {
           const cy = yOf(primary[i]);
           const cyLow = showInlineLow ? yOf(secondary[i]) : null;
           const isSel = i === this._selectedSlot;
-          const showLbl = n <= 8 || (n <= 12 ? i % 2 === 0 : i % 3 === 0) || isSel;
-          const showIcon = n <= 12 || i % 3 === 0 || isSel;
           const meta = CONDITION_META[s.condition] || CONDITION_META.partlycloudy;
           const precipTitle = precipLabels[i] ? ` · ${formatPrecipAmount(s.precip, precipUnit, false)}` : "";
-          const clickHint = this._timeframe === "daily" ? " · Tap for hourly" : "";
+          const clickHint = !isHourly ? " · Tap for hourly" : "";
+          const titlePrefix = isHourly && s.dayLabel ? `${s.dayLabel} ${s.dateLabel} ` : "";
+          const titleDate = !isHourly && s.dateLabel ? ` (${s.dateLabel})` : "";
           const ptText = attr === "pressure" ? primary[i].toFixed(1) : `${primary[i]}${unit}`;
           const dotColor = attr === "temperature_and_precipitation" && this.config.use_color_thresholds !== false
             ? tempColor(s.val, tempUnit)
@@ -1813,47 +2049,94 @@ class PassableWeatherCard extends LitElement {
             : "var(--m3-on-surface-variant)";
           return svg`
             <g @click=${() => this._handleSlotClick(s, i)} style="cursor:pointer;">
-              <title>${s.label}${s.dateLabel ? ` (${s.dateLabel})` : ""}: ${meta.label}${precipTitle}${clickHint}</title>
+              <title>${titlePrefix}${s.label}${titleDate}: ${meta.label}${precipTitle}${clickHint}</title>
               <rect x="${cx - Math.max(18, stepX / 2)}" y="0" width="${Math.max(36, stepX)}" height="${H}" fill="transparent"></rect>
               ${isSel ? svg`<line x1="${cx}" y1="${plotTopY - 4}" x2="${cx}" y2="${botY}" stroke="${dotColor}" stroke-width="1.5" opacity="0.45"></line>` : ""}
-              ${showIcon ? this._renderConditionSvgIcon(s.condition, cx, iconY, iconSize) : ""}
-              <circle cx="${cx}" cy="${cy}" r="${isSel ? 6 : n > 12 ? 3 : 4.2}" fill="var(--m3-surface-low)" stroke="${dotColor}" stroke-width="2.6"></circle>
-              ${showLbl ? svg`<text x="${cx}" y="${(cy - 10).toFixed(1)}" text-anchor="middle" font-size="15.5" font-weight="800" fill="var(--m3-on-surface)">${ptText}</text>` : ""}
+              ${this._renderConditionSvgIcon(s.condition, cx, iconY, iconSize)}
+              <circle cx="${cx}" cy="${cy}" r="${isSel ? 6 : 4.2}" fill="var(--m3-surface-low)" stroke="${dotColor}" stroke-width="2.6"></circle>
+              <text x="${cx}" y="${(cy - 10).toFixed(1)}" text-anchor="middle" font-size="15.5" font-weight="800" fill="var(--m3-on-surface)">${ptText}</text>
               ${showInlineLow ? svg`<circle cx="${cx}" cy="${cyLow}" r="${isSel ? 5 : 3.6}" fill="var(--m3-surface-low)" stroke="${lowDotColor}" stroke-width="2.2"></circle>` : ""}
-              ${showInlineLow && showLbl ? svg`<text x="${cx}" y="${(cyLow + 19).toFixed(1)}" text-anchor="middle" font-size="13.5" font-weight="700" fill="var(--m3-on-surface-variant)">${secondary[i]}${unit}</text>` : ""}
-              ${showLbl ? svg`<text x="${cx}" y="${labelY}" text-anchor="middle" font-size="${n <= 8 ? "14" : "13.5"}" font-weight="${isSel ? "800" : "700"}" fill="${isSel ? "var(--m3-on-surface)" : "var(--m3-on-surface-variant)"}">${s.label}</text>` : ""}
-              ${hasDateRow && showLbl && s.dateLabel ? svg`<text x="${cx}" y="${dateY}" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--m3-on-surface-variant)" opacity="0.85">${s.dateLabel}</text>` : ""}
+              ${showInlineLow ? svg`<text x="${cx}" y="${(cyLow + 19).toFixed(1)}" text-anchor="middle" font-size="13.5" font-weight="700" fill="var(--m3-on-surface-variant)">${secondary[i]}${unit}</text>` : ""}
+              <text x="${cx}" y="${labelY}" text-anchor="middle" font-size="${isHourly ? "13.5" : "14"}" font-weight="${isSel ? "800" : "700"}" fill="${isSel ? "var(--m3-on-surface)" : "var(--m3-on-surface-variant)"}">${s.label}</text>
+              ${hasDateRow && s.dateLabel ? svg`<text x="${cx}" y="${dateY}" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--m3-on-surface-variant)" opacity="0.85">${s.dateLabel}</text>` : ""}
               ${hasSubRow ? svg`<text x="${cx}" y="${subY}" text-anchor="middle" font-size="13" font-weight="600" fill="var(--m3-on-surface-variant)">${attr === "temperature_and_precipitation" ? `${s.hum}%` : attr === "wind" ? `${s.wind}` : attr === "humidity" ? `${s.dew}°` : attr === "uv_clouds" ? (s.uv > 0 ? `UV ${s.uv}` : "") : attr === "solar" ? (s.cloud != null ? `${s.cloud}%` : "kWh") : ""}</text>` : ""}
               ${hasPopRow && s.pop > 0 ? svg`<text x="${cx}" y="${popY}" text-anchor="middle" font-size="12" font-weight="700" fill="var(--m3-cool)">${s.pop}%</text>` : ""}
-              ${hasPrecipRow && precipLabels[i] ? svg`<text x="${cx}" y="${precipY}" text-anchor="middle" font-size="${n > 8 ? "10" : "12"}" font-weight="700" fill="var(--m3-cool)">${precipLabels[i]}</text>` : ""}
+              ${hasPrecipRow && precipLabels[i] ? svg`<text x="${cx}" y="${precipY}" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--m3-cool)">${precipLabels[i]}</text>` : ""}
             </g>
           `;
         })}
       </svg>
     `;
+
+    if (isScrollable) {
+      return html`
+        <div class="hourly-chart-wrap">
+          <div
+            class="forecast-chart-scroll"
+            @scroll=${(e) => this._syncVisibleDayFromScroll(e.currentTarget, series)}
+            @pointerdown=${this._onHourlyChartPointerDown}
+            @pointermove=${this._onHourlyChartPointerMove}
+            @pointerup=${this._onHourlyChartPointerUp}
+            @pointercancel=${this._onHourlyChartPointerUp}
+            @pointerleave=${this._onHourlyChartPointerUp}
+            @wheel=${this._onHourlyChartWheel}
+          >
+            ${chartSvg}
+          </div>
+          <div class="hourly-slider-row">
+            <input
+              type="range"
+              class="hourly-slider"
+              aria-label="Scroll hourly forecast timeline"
+              min="0"
+              max="1000"
+              .value=${String(Math.round(this._hourlyScrollRatio * 1000))}
+              @pointerdown=${() => (this._sliderDragging = true)}
+              @pointerup=${() => (this._sliderDragging = false)}
+              @pointercancel=${() => (this._sliderDragging = false)}
+              @change=${() => (this._sliderDragging = false)}
+              @input=${(e) => this._onHourlySliderInput(e, series)}
+            />
+          </div>
+        </div>
+      `;
+    }
+
+    return chartSvg;
   }
 
   _renderForecastList(series, tempUnit, precipUnit = "in") {
+    if (this._timeframe === "hourly" && this._unavailableDay) {
+      return this._renderForecastEmptyState();
+    }
     if (!series.length) return this._renderForecastEmptyState();
+    const isHourly = this._timeframe === "hourly";
     const minT = Math.min(...series.map((s) => s.low ?? s.val));
     const maxT = Math.max(...series.map((s) => s.high ?? s.val));
     const span = Math.max(1, maxT - minT);
     return html`
-      <div class="forecast-list">
+      <div
+        class="forecast-list ${isHourly ? "hourly-list" : ""}"
+        @scroll=${isHourly ? this._onHourlyListScroll : null}
+      >
         ${series.map((s, idx) => {
           const left = (((s.low ?? s.val) - minT) / span) * 100;
           const width = Math.max(12, (((s.high ?? s.val) - (s.low ?? s.val)) / span) * 100);
           const meta = CONDITION_META[s.condition] || CONDITION_META.partlycloudy;
           const precipStr = formatPrecipAmount(s.precip, precipUnit, true);
           return html`
+            ${isHourly && s.isDayBoundary
+              ? html`<div class="list-day-divider" data-day-key="${s.dayKey || ""}">${s.dayLabel} ${s.dateLabel}</div>`
+              : ""}
             <button
               class="list-row ${idx === this._selectedSlot ? "selected" : ""}"
-              title="${this._timeframe === "daily" ? `${s.label}${s.dateLabel ? ` (${s.dateLabel})` : ""}: ${meta.label} · Tap for hourly` : `${s.label}: ${meta.label}`}"
+              data-day-key="${s.dayKey || ""}"
+              title="${!isHourly ? `${s.label}${s.dateLabel ? ` (${s.dateLabel})` : ""}: ${meta.label} · Tap for hourly` : `${s.dayLabel} ${s.dateLabel} ${s.label}: ${meta.label}`}"
               @click=${() => this._handleSlotClick(s, idx)}
             >
               <span class="list-day">
                 <span>${s.label}</span>
-                ${s.dateLabel ? html`<span class="list-date">${s.dateLabel}</span>` : ""}
+                ${!isHourly && s.dateLabel ? html`<span class="list-date">${s.dateLabel}</span>` : ""}
               </span>
               ${this._renderConditionHtmlIcon(s.condition, 28, meta.label)}
               <span class="list-pop" style="color:${this._chartAttr === "solar" ? "var(--m3-warn)" : "var(--m3-cool)"};">
@@ -2778,15 +3061,15 @@ class PassableWeatherCard extends LitElement {
                   <div class="forecast-toolbar single-line">
                     <div class="toolbar-left">
                       <div class="seg-group">
-                        <button class="${this._timeframe === "daily" ? "active" : ""}" @click=${() => { this._timeframe = "daily"; this._selectedDay = null; this._selectedSlot = this._lastDailySlot || 0; }}>Daily</button>
-                        <button class="${this._timeframe === "hourly" ? "active" : ""}" @click=${() => { this._timeframe = "hourly"; this._selectedDay = null; this._selectedSlot = 0; if (this._chartAttr === "solar") this._chartAttr = "temperature_and_precipitation"; }}>Hourly</button>
+                        <button class="${this._timeframe === "daily" ? "active" : ""}" @click=${() => { this._timeframe = "daily"; this._unavailableDay = null; this._pendingScrollDayKey = null; this._selectedSlot = this._lastDailySlot || 0; }}>Daily</button>
+                        <button class="${this._timeframe === "hourly" ? "active" : ""}" @click=${() => { this._timeframe = "hourly"; this._unavailableDay = null; this._selectedSlot = 0; this._visibleDayKey = null; this._hourlyScrollRatio = 0; if (this._chartAttr === "solar") this._chartAttr = "temperature_and_precipitation"; }}>Hourly</button>
                       </div>
                       ${this._timeframe === "hourly"
                         ? html`
                             <button
                               class="step-pill"
                               title="Hourly interval (tap to cycle 1h / 3h / 4h)"
-                              @click=${() => { this._hourlyGroup = this._hourlyGroup === 1 ? 3 : this._hourlyGroup === 3 ? 4 : 1; this._selectedSlot = 0; }}
+                              @click=${() => { this._hourlyGroup = this._hourlyGroup === 1 ? 3 : this._hourlyGroup === 3 ? 4 : 1; this._pendingScrollDayKey = this._visibleDayKey; this._pendingScrollSmooth = false; }}
                             >${this._hourlyGroup}h</button>
                           `
                         : ""}
@@ -2810,8 +3093,8 @@ class PassableWeatherCard extends LitElement {
                       <ha-icon class="attr-select-chevron" icon="mdi:chevron-down"></ha-icon>
                     </div>
                     <div class="seg-group">
-                      <button class="${this._viewMode === "chart" ? "active" : ""}" @click=${() => (this._viewMode = "chart")}>Chart</button>
-                      <button class="${this._viewMode === "list" ? "active" : ""}" @click=${() => (this._viewMode = "list")}>List</button>
+                      <button class="${this._viewMode === "chart" ? "active" : ""}" @click=${() => { this._viewMode = "chart"; if (this._timeframe === "hourly" && this._visibleDayKey) { this._pendingScrollDayKey = this._visibleDayKey; this._pendingScrollSmooth = false; } }}>Chart</button>
+                      <button class="${this._viewMode === "list" ? "active" : ""}" @click=${() => { this._viewMode = "list"; if (this._timeframe === "hourly" && this._visibleDayKey) { this._pendingScrollDayKey = this._visibleDayKey; this._pendingScrollSmooth = false; } }}>List</button>
                     </div>
                   </div>
                 `
@@ -2819,22 +3102,22 @@ class PassableWeatherCard extends LitElement {
                   <div class="forecast-toolbar">
                     <div class="toolbar-left">
                       <div class="seg-group">
-                        <button class="${this._timeframe === "daily" ? "active" : ""}" @click=${() => { this._timeframe = "daily"; this._selectedDay = null; this._selectedSlot = this._lastDailySlot || 0; }}>Daily</button>
-                        <button class="${this._timeframe === "hourly" ? "active" : ""}" @click=${() => { this._timeframe = "hourly"; this._selectedDay = null; this._selectedSlot = 0; if (this._chartAttr === "solar") this._chartAttr = "temperature_and_precipitation"; }}>Hourly</button>
+                        <button class="${this._timeframe === "daily" ? "active" : ""}" @click=${() => { this._timeframe = "daily"; this._unavailableDay = null; this._pendingScrollDayKey = null; this._selectedSlot = this._lastDailySlot || 0; }}>Daily</button>
+                        <button class="${this._timeframe === "hourly" ? "active" : ""}" @click=${() => { this._timeframe = "hourly"; this._unavailableDay = null; this._selectedSlot = 0; this._visibleDayKey = null; this._hourlyScrollRatio = 0; if (this._chartAttr === "solar") this._chartAttr = "temperature_and_precipitation"; }}>Hourly</button>
                       </div>
                       ${this._timeframe === "hourly"
                         ? html`
                             <div class="seg-group">
                               ${[1, 3, 4].map(
-                                (g) => html`<button class="${this._hourlyGroup === g ? "active" : ""}" @click=${() => { this._hourlyGroup = g; this._selectedSlot = 0; }}>${g}h</button>`
+                                (g) => html`<button class="${this._hourlyGroup === g ? "active" : ""}" @click=${() => { this._hourlyGroup = g; this._pendingScrollDayKey = this._visibleDayKey; this._pendingScrollSmooth = false; }}>${g}h</button>`
                               )}
                             </div>
                           `
                         : ""}
                     </div>
                     <div class="seg-group">
-                      <button class="${this._viewMode === "chart" ? "active" : ""}" @click=${() => (this._viewMode = "chart")}>Chart</button>
-                      <button class="${this._viewMode === "list" ? "active" : ""}" @click=${() => (this._viewMode = "list")}>List</button>
+                      <button class="${this._viewMode === "chart" ? "active" : ""}" @click=${() => { this._viewMode = "chart"; if (this._timeframe === "hourly" && this._visibleDayKey) { this._pendingScrollDayKey = this._visibleDayKey; this._pendingScrollSmooth = false; } }}>Chart</button>
+                      <button class="${this._viewMode === "list" ? "active" : ""}" @click=${() => { this._viewMode = "list"; if (this._timeframe === "hourly" && this._visibleDayKey) { this._pendingScrollDayKey = this._visibleDayKey; this._pendingScrollSmooth = false; } }}>List</button>
                     </div>
                   </div>
 
@@ -2854,33 +3137,76 @@ class PassableWeatherCard extends LitElement {
                     : ""}
                 `}
 
-            ${this._timeframe === "hourly" && this._selectedDay
-              ? html`
-                  <div class="selected-day-bar">
-                    <button
-                      class="day-nav-btn"
-                      @click=${() => {
-                        this._timeframe = "daily";
-                        this._selectedDay = null;
-                        this._selectedSlot = this._lastDailySlot || 0;
-                      }}
-                    >
-                      <ha-icon icon="mdi:arrow-left" style="--mdc-icon-size:15px;"></ha-icon>
-                      <span>Daily</span>
-                    </button>
-                    <span class="selected-day-title">
-                      Hourly · <strong>${this._selectedDay.label}${this._selectedDay.dateLabel ? ` ${this._selectedDay.dateLabel}` : ""}</strong>
-                    </span>
-                    <button
-                      class="day-nav-btn subtle"
-                      title="Show rolling hourly forecast"
-                      @click=${() => {
-                        this._selectedDay = null;
-                        this._selectedSlot = 0;
-                      }}
-                    >All hours</button>
-                  </div>
-                `
+            ${this._timeframe === "hourly"
+              ? (() => {
+                  const hourlyDays = this._getHourlyDays(series);
+                  const activeDayKey = this._visibleDayKey || hourlyDays[0]?.key || null;
+                  const curDayPos = hourlyDays.findIndex((d) => d.key === activeDayKey);
+                  const curDay = hourlyDays[curDayPos] || hourlyDays[0] || null;
+                  return html`
+                    <div class="selected-day-bar">
+                      <button
+                        class="day-nav-btn"
+                        @click=${() => {
+                          this._timeframe = "daily";
+                          this._unavailableDay = null;
+                          this._pendingScrollDayKey = null;
+                          this._selectedSlot = this._lastDailySlot || 0;
+                        }}
+                      >
+                        <ha-icon icon="mdi:arrow-left" style="--mdc-icon-size:15px;"></ha-icon>
+                        <span>Daily</span>
+                      </button>
+                      ${this._unavailableDay
+                        ? html`
+                            <span class="selected-day-title">
+                              Hourly · <strong>${this._unavailableDay.label} ${this._unavailableDay.dateLabel}</strong>
+                            </span>
+                            <button
+                              class="day-nav-btn subtle"
+                              @click=${() => {
+                                this._unavailableDay = null;
+                                this._visibleDayKey = null;
+                                this._selectedSlot = 0;
+                              }}
+                            >Available hours</button>
+                          `
+                        : curDay
+                        ? html`
+                            <div class="day-stepper">
+                              <button
+                                class="day-step-btn"
+                                title="Previous day"
+                                aria-label="Previous day"
+                                ?disabled=${curDayPos <= 0}
+                                @click=${() => {
+                                  if (curDayPos > 0) this._scrollHourlyToDay(hourlyDays[curDayPos - 1].key, true);
+                                }}
+                              >
+                                <ha-icon icon="mdi:chevron-left" style="--mdc-icon-size:16px;"></ha-icon>
+                              </button>
+                              <span class="selected-day-title">
+                                Hourly · <strong>${curDay.label} ${curDay.dateLabel}</strong>
+                              </span>
+                              <button
+                                class="day-step-btn"
+                                title="Next day"
+                                aria-label="Next day"
+                                ?disabled=${curDayPos < 0 || curDayPos >= hourlyDays.length - 1}
+                                @click=${() => {
+                                  if (curDayPos >= 0 && curDayPos < hourlyDays.length - 1) {
+                                    this._scrollHourlyToDay(hourlyDays[curDayPos + 1].key, true);
+                                  }
+                                }}
+                              >
+                                <ha-icon icon="mdi:chevron-right" style="--mdc-icon-size:16px;"></ha-icon>
+                              </button>
+                            </div>
+                          `
+                        : ""}
+                    </div>
+                  `;
+                })()
               : ""}
 
             ${this.config.show_inspector_bar === true && sel
@@ -3441,17 +3767,88 @@ class PassableWeatherCard extends LitElement {
         gap: 8px;
         margin-top: 10px;
       }
+      .day-stepper {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+      }
+      .day-step-btn {
+        width: 24px;
+        height: 24px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid var(--m3-outline-variant);
+        background: var(--m3-surface-high);
+        color: var(--m3-on-surface);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .day-step-btn:disabled {
+        opacity: 0.35;
+        cursor: default;
+      }
       .forecast-visual {
         flex: 1 1 auto;
         min-height: 0;
         display: flex;
+        flex-direction: column;
         align-items: center;
         justify-content: center;
         overflow: hidden;
       }
+      .hourly-chart-wrap {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        min-height: 0;
+      }
+      .forecast-chart-scroll {
+        width: 100%;
+        overflow-x: auto;
+        overflow-y: hidden;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        cursor: grab;
+        user-select: none;
+        touch-action: pan-x pan-y;
+      }
+      .forecast-chart-scroll::-webkit-scrollbar {
+        display: none;
+      }
+      .forecast-chart-scroll:active {
+        cursor: grabbing;
+      }
       .forecast-svg { width: 100%; height: auto; max-height: 100%; display: block; }
+      .forecast-svg.scrollable { max-height: none; display: block; }
+      .hourly-slider-row {
+        display: flex;
+        align-items: center;
+        padding: 2px 4px 0;
+      }
+      .hourly-slider {
+        width: 100%;
+        height: 18px;
+        margin: 0;
+        accent-color: var(--m3-primary);
+        cursor: pointer;
+      }
 
       .forecast-list { width: 100%; max-height: 100%; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; }
+      .forecast-list.hourly-list { max-height: 250px; }
+      .list-day-divider {
+        font-size: 11px;
+        font-weight: 800;
+        color: var(--m3-primary);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        padding: 6px 4px 2px;
+        flex-shrink: 0;
+      }
       .list-row {
         display: flex;
         align-items: center;

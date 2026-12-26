@@ -5,6 +5,15 @@ All notable changes to **Passable Weather Card** will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-25
+
+### Added
+- **Continuous Scrollable Hourly Slider**: Hourly mode (`1h`, `3h`, and `4h`) now renders a continuous multi-day horizontal timeline (up to 7 days / 168 hours) with comfortable `56px` slot spacing, midnight day-boundary dividers & headers, native touch swipe / mouse-drag / wheel scrolling, a synchronized bottom range slider, and a live `‹ Day ›` stepper bar.
+- **Anchor-Preserving Navigation**: Clicking a day in Daily view smoothly jumps the continuous hourly slider directly to that day, and switching between `1h` / `3h` / `4h` or `Chart` / `List` stays anchored on the currently visible day.
+
+### Fixed
+- **Cramped 1h Hourly Forecast Labels**: Eliminated overlapping precipitation `%`, precipitation amount, and temperature curve text by moving hourly precipitation `%` cleanly into its own row below the hour labels and giving every hourly slot full icon/text breathing room.
+
 ## [1.4.0] - 2026-12-25
 
 ### Added
