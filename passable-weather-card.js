@@ -1,6 +1,6 @@
 /**
  * Passable Weather Card
- * Version: 1.2.0
+ * Version: 1.4.0
  * GitHub: https://github.com/GBear09/passable-weather-card
  *
  * Material 3 Expressive Home Assistant weather card aligned with the Passable card
@@ -9,7 +9,7 @@
  * astronomy, and optional Passable ecosystem hooks (Smart Climate, Storm Watch, Solar Forecast).
  */
 
-const CARD_VERSION = "1.3.0";
+const CARD_VERSION = "1.4.0";
 
 const LitElement = Object.getPrototypeOf(
   customElements.get("ha-panel-lovelace") ||
@@ -221,6 +221,23 @@ function tempColor(tempVal, unit = "°F") {
   return "#f87171";
 }
 
+function parseForecastDate(dateOrIso) {
+  if (!dateOrIso) return new Date(NaN);
+  if (dateOrIso instanceof Date) return dateOrIso;
+  if (typeof dateOrIso === "string") {
+    const trimmed = dateOrIso.trim();
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+    if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  }
+  return new Date(dateOrIso);
+}
+
+function localDayKey(dateOrIso) {
+  const d = parseForecastDate(dateOrIso);
+  if (isNaN(d.getTime())) return null;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 function formatTimeShort(dateOrIso) {
   if (!dateOrIso) return "--";
   const d = dateOrIso instanceof Date ? dateOrIso : new Date(dateOrIso);
@@ -384,6 +401,7 @@ class PassableWeatherCard extends LitElement {
       _viewMode: { state: true },
       _chartAttr: { state: true },
       _selectedSlot: { state: true },
+      _selectedDay: { state: true },
       _expandOpen: { state: true },
       _modalOpen: { state: true },
       _activeTab: { state: true },
@@ -422,6 +440,8 @@ class PassableWeatherCard extends LitElement {
     this._viewMode = "chart";
     this._chartAttr = "temperature_and_precipitation";
     this._selectedSlot = 0;
+    this._selectedDay = null;
+    this._lastDailySlot = 0;
     this._expandOpen = false;
     this._modalOpen = false;
     this._activeTab = "details";
@@ -865,7 +885,7 @@ class PassableWeatherCard extends LitElement {
     if (!hourly.length) return [];
     const byDay = new Map();
     hourly.forEach((pt) => {
-      const d = new Date(pt.datetime);
+      const d = parseForecastDate(pt.datetime);
       if (isNaN(d.getTime())) return;
       const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
       if (!byDay.has(key)) byDay.set(key, []);
@@ -926,7 +946,7 @@ class PassableWeatherCard extends LitElement {
       return this._getDailySeriesRaw()
         .slice(0, 7)
         .map((d, idx) => {
-          const dt = new Date(d.datetime);
+          const dt = parseForecastDate(d.datetime);
           const lbl = isNaN(dt.getTime()) ? `D${idx + 1}` : dt.toLocaleDateString([], { weekday: "short" });
           const dateLabel = isNaN(dt.getTime()) ? "" : `${dt.getMonth() + 1}/${dt.getDate()}`;
           const rawPrecip = d.precipitation != null && d.precipitation !== "" && !isNaN(Number(d.precipitation))
@@ -935,6 +955,7 @@ class PassableWeatherCard extends LitElement {
           return {
             label: lbl,
             dateLabel,
+            dayKey: localDayKey(d.datetime),
             datetime: d.datetime,
             condition: d.condition || "partlycloudy",
             high: d.temperature != null ? Math.round(d.temperature) : null,
@@ -957,14 +978,18 @@ class PassableWeatherCard extends LitElement {
         });
     }
 
-    const hourly = this._getHourlySeriesRaw().slice(0, 48);
+    const allHourly = this._getHourlySeriesRaw();
+    const hourly = this._selectedDay?.key
+      ? allHourly.filter((pt) => localDayKey(pt.datetime) === this._selectedDay.key)
+      : allHourly.slice(0, 48);
     if (!hourly.length) return [];
+    const maxSlots = this._selectedDay?.key ? 24 : 12;
     const g = clamp(Number(this._hourlyGroup) || 4, 1, 6);
     const out = [];
-    for (let i = 0; i < hourly.length && out.length < 12; i += g) {
+    for (let i = 0; i < hourly.length && out.length < maxSlots; i += g) {
       const chunk = hourly.slice(i, i + g);
       const avg = (fn) => chunk.reduce((s, x) => s + Number(fn(x) || 0), 0) / chunk.length;
-      const dt0 = new Date(chunk[0].datetime);
+      const dt0 = parseForecastDate(chunk[0].datetime);
       let marker = null;
       if (this.config.show_sun_times !== false) {
         for (const p of chunk) {
@@ -1326,6 +1351,28 @@ class PassableWeatherCard extends LitElement {
     this.dispatchEvent(ev);
   }
 
+  _handleSlotClick(slot, idx) {
+    if (this._timeframe === "daily" && slot?.datetime) {
+      const dayKey = slot.dayKey || localDayKey(slot.datetime);
+      if (dayKey) {
+        this._fireHaptic("light");
+        this._lastDailySlot = idx;
+        this._selectedDay = {
+          key: dayKey,
+          label: slot.label || "",
+          dateLabel: slot.dateLabel || "",
+        };
+        this._timeframe = "hourly";
+        this._selectedSlot = 0;
+        if (this._chartAttr === "solar") {
+          this._chartAttr = "temperature_and_precipitation";
+        }
+        return;
+      }
+    }
+    this._selectedSlot = idx;
+  }
+
   _renderConditionEffects(condition) {
     const allowed = Array.isArray(this.config?.show_condition_effects)
       ? this.config.show_condition_effects
@@ -1372,10 +1419,7 @@ class PassableWeatherCard extends LitElement {
     `;
   }
 
-  _renderConditionSvgIcon(condition, cx, cy, size = 20) {
-    const tx = (cx - size / 2).toFixed(1);
-    const ty = (cy - size / 2).toFixed(1);
-    const sc = (size / 24).toFixed(3);
+  _renderConditionSvgGlyph(condition) {
     const cloudPath = "M7 14h10a3.2 3.2 0 0 0 .4-6.37 4.7 4.7 0 0 0-8.9-1.15A3.6 3.6 0 0 0 7 14Z";
     const midCloudPath = "M6.5 18h11a3.5 3.5 0 0 0 .5-6.96 5 5 0 0 0-9.5-1.18A4 4 0 0 0 6.5 18Z";
 
@@ -1522,35 +1566,75 @@ class PassableWeatherCard extends LitElement {
         break;
     }
 
+    return glyph;
+  }
+
+  _renderConditionSvgIcon(condition, cx, cy, size = 20) {
+    const tx = (cx - size / 2).toFixed(1);
+    const ty = (cy - size / 2).toFixed(1);
+    const sc = (size / 24).toFixed(3);
     return svg`
-      <g transform="translate(${tx}, ${ty}) scale(${sc})" aria-hidden="true">${glyph}</g>
+      <g transform="translate(${tx}, ${ty}) scale(${sc})" aria-hidden="true">${this._renderConditionSvgGlyph(condition)}</g>
     `;
+  }
+
+  _renderConditionHtmlIcon(condition, size = 28, label = "") {
+    return html`
+      <svg
+        class="condition-svg-icon"
+        width="${size}"
+        height="${size}"
+        viewBox="0 0 24 24"
+        role="img"
+        aria-label="${label || condition}"
+        style="width:${size}px;height:${size}px;flex-shrink:0;display:block;"
+      >
+        ${this._renderConditionSvgGlyph(condition)}
+      </svg>
+    `;
+  }
+
+  _renderForecastEmptyState() {
+    if (this._timeframe === "hourly" && this._selectedDay) {
+      return html`
+        <div class="empty-msg">
+          <div>
+            Hourly forecast unavailable for ${this._selectedDay.label}${this._selectedDay.dateLabel ? ` (${this._selectedDay.dateLabel})` : ""}.
+          </div>
+          <div class="empty-actions">
+            <button
+              class="pill-chip info"
+              @click=${() => {
+                this._timeframe = "daily";
+                this._selectedDay = null;
+                this._selectedSlot = this._lastDailySlot || 0;
+              }}
+            >Back to Daily</button>
+            <button
+              class="pill-chip neutral"
+              @click=${() => {
+                this._selectedDay = null;
+                this._selectedSlot = 0;
+              }}
+            >Next Hours</button>
+          </div>
+        </div>
+      `;
+    }
+    return html`<div class="empty-msg">Forecast data loading…</div>`;
   }
 
   _renderForecastChart(series, tempUnit, precipUnit = "in") {
     if (!series.length) {
-      return html`<div class="empty-msg">Forecast data loading…</div>`;
+      return this._renderForecastEmptyState();
     }
     const attr = this._chartAttr;
     const W = 380;
     const n = series.length;
     const padL = n > 8 ? 20 : 26;
     const padR = n > 8 ? 20 : 26;
-    const topY = 28;
-    const botY = 108;
-    const hasSubRow = n <= 8;
-    const hasDateRow = this._timeframe === "daily" && series.some((s) => s.dateLabel);
     const precipLabels = series.map((s) => formatPrecipAmount(s.precip, precipUnit, true));
     const hasPrecipRow = attr === "temperature_and_precipitation" && precipLabels.some(Boolean);
-    const iconSize = n <= 8 ? 30 : 22;
-    const iconY = botY + (n <= 8 ? 19 : 15);
-    const labelY = botY + (n <= 8 ? 48 : 40);
-    const dateY = labelY + 14;
-    const subY = (hasDateRow ? dateY : labelY) + 16;
-    const precipY = (hasSubRow ? subY : (hasDateRow ? dateY : labelY)) + 15;
-    const H = (hasPrecipRow ? precipY : hasSubRow ? subY : hasDateRow ? dateY : labelY) + 8;
-    const stepX = n > 1 ? (W - padL - padR) / (n - 1) : 0;
-    const xOf = (i) => (n === 1 ? W / 2 : padL + i * stepX);
 
     let primary = series.map((s) => s.val);
     let secondary = series.map((s) => s.val2);
@@ -1564,7 +1648,7 @@ class PassableWeatherCard extends LitElement {
       barLabel = () => "";
     }
     let stops = series
-      .map((s, i) => svg`<stop offset="${(i / Math.max(1, n - 1)) * 100}%" stop-color="${this.config.use_color_thresholds !== false ? tempColor(s.val, tempUnit) : "var(--m3-primary)"}"></stop>`)
+      .map((s, i) => svg`<stop offset="${(i / Math.max(1, n - 1)) * 100}%" stop-color="${this.config.use_color_thresholds !== false ? tempColor(s.val, tempUnit) : "var(--m3-primary)"}"></stop>`);
     let areaColor = "var(--m3-primary)";
 
     if (attr === "wind") {
@@ -1607,6 +1691,44 @@ class PassableWeatherCard extends LitElement {
       stops = svg`<stop offset="0%" stop-color="#a78bfa"></stop><stop offset="100%" stop-color="#38bdf8"></stop>`;
     }
 
+    const showInlineLow =
+      attr === "temperature_and_precipitation" &&
+      this._timeframe === "daily" &&
+      Array.isArray(secondary) &&
+      secondary.length === n;
+    if (showInlineLow) {
+      barLabel = () => "";
+    }
+
+    const iconSize = n <= 8 ? 30 : 22;
+    const iconY = n <= 8 ? 17 : 13;
+    const iconBottom = iconY + iconSize / 2;
+    const hasSunMarker = series.some((s) => s.marker);
+    const sunLabelY = iconBottom + 13;
+    const sunLineTopY = sunLabelY + 4;
+    const plotTopY = iconBottom + 28 + (hasSunMarker ? 12 : 0);
+    const plotBotY = plotTopY + (showInlineLow ? 64 : 74);
+    const botY = showInlineLow ? plotBotY + 24 : plotBotY;
+    const hasDateRow = this._timeframe === "daily" && series.some((s) => s.dateLabel);
+    const hasSubRow = n <= 8 && !showInlineLow && attr !== "pressure";
+    const hasPopRow = showInlineLow && series.some((s) => s.pop > 0);
+    const labelY = botY + 18;
+    const dateY = labelY + 14;
+    let cursorY = hasDateRow ? dateY : labelY;
+    const subY = hasSubRow ? (cursorY += 16) : cursorY;
+    const popY = hasPopRow ? (cursorY += 15) : cursorY;
+    const precipY = hasPrecipRow ? (cursorY += 15) : cursorY;
+    const H = cursorY + 8;
+
+    const stepX = n > 1 ? (W - padL - padR) / (n - 1) : 0;
+    const xOf = (i) => (n === 1 ? W / 2 : padL + i * stepX);
+    const lowStops = showInlineLow
+      ? series.map(
+          (s, i) =>
+            svg`<stop offset="${(i / Math.max(1, n - 1)) * 100}%" stop-color="${this.config.use_color_thresholds !== false ? tempColor(s.val2, tempUnit) : "var(--m3-on-surface-variant)"}"></stop>`
+        )
+      : "";
+
     const allVals = secondary ? primary.concat(secondary) : primary;
     let minV = Math.min(...allVals);
     let maxV = Math.max(...allVals);
@@ -1621,17 +1743,21 @@ class PassableWeatherCard extends LitElement {
       maxV += 4;
     }
     const span = Math.max(0.1, maxV - minV);
-    const yOf = (v) => botY - ((v - minV) / span) * (botY - topY);
+    const yOf = (v) => plotBotY - ((v - minV) / span) * (plotBotY - plotTopY);
     const linePath = (arr) => arr.map((v, i) => `${i === 0 ? "M" : "L"} ${xOf(i).toFixed(1)} ${yOf(v).toFixed(1)}`).join(" ");
     const pPath = linePath(primary);
     const sPath = secondary ? linePath(secondary) : "";
     const areaPath = `${pPath} L ${xOf(n - 1).toFixed(1)} ${botY} L ${xOf(0).toFixed(1)} ${botY} Z`;
     const barW = Math.max(14, Math.min(30, stepX * 0.56));
+    const maxBarH = showInlineLow ? 34 : 40;
 
     return html`
       <svg viewBox="0 0 ${W} ${H}" class="forecast-svg" role="img" aria-label="Weather forecast chart">
         <defs>
           <linearGradient id="pwcLineGrad" x1="0%" y1="0%" x2="100%" y2="0%">${stops}</linearGradient>
+          ${showInlineLow
+            ? svg`<linearGradient id="pwcLowLineGrad" x1="0%" y1="0%" x2="100%" y2="0%">${lowStops}</linearGradient>`
+            : ""}
           <linearGradient id="pwcAreaGrad" x1="0%" y1="0%" x2="0%" y2="100%">
             <stop offset="0%" stop-color="${areaColor}" stop-opacity="0.22"></stop>
             <stop offset="100%" stop-color="${areaColor}" stop-opacity="0"></stop>
@@ -1644,18 +1770,18 @@ class PassableWeatherCard extends LitElement {
           s.marker
             ? svg`
               <g>
-                <line x1="${xOf(i)}" y1="${topY - 8}" x2="${xOf(i)}" y2="${botY}" stroke="var(--m3-warn)" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.8"></line>
-                <text x="${xOf(i)}" y="${topY - 12}" text-anchor="middle" font-size="13" font-weight="700" fill="var(--m3-warn)">${s.marker === "sunrise" ? "Rise" : "Set"}</text>
+                <line x1="${xOf(i)}" y1="${sunLineTopY}" x2="${xOf(i)}" y2="${botY}" stroke="var(--m3-warn)" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.8"></line>
+                <text x="${xOf(i)}" y="${sunLabelY}" text-anchor="middle" font-size="13" font-weight="700" fill="var(--m3-warn)">${s.marker === "sunrise" ? "Rise" : "Set"}</text>
               </g>
             `
             : ""
         )}
 
         ${bars.map((v, i) => {
-          const bh = (clamp(v, 0, 100) / 100) * 40;
+          const bh = (clamp(v, 0, 100) / 100) * maxBarH;
           const lbl = barLabel(v, i);
           return svg`
-            <g @click=${() => (this._selectedSlot = i)} style="cursor:pointer;">
+            <g @click=${() => this._handleSlotClick(series[i], i)} style="cursor:pointer;">
               ${bh > 0 ? svg`<rect x="${(xOf(i) - barW / 2).toFixed(1)}" y="${(botY - bh).toFixed(1)}" width="${barW}" height="${bh.toFixed(1)}" rx="4" fill="${barColor}" opacity="${i === this._selectedSlot ? "0.42" : "0.22"}"></rect>` : ""}
               ${lbl ? svg`<text x="${xOf(i)}" y="${(botY - Math.max(bh, 4) - 5).toFixed(1)}" text-anchor="middle" font-size="${n > 8 ? "10.5" : "12.5"}" font-weight="700" fill="${barColor}">${lbl}</text>` : ""}
             </g>
@@ -1663,33 +1789,42 @@ class PassableWeatherCard extends LitElement {
         })}
 
         <path d="${areaPath}" fill="url(#pwcAreaGrad)"></path>
-        ${sPath ? svg`<path d="${sPath}" fill="none" stroke="var(--m3-on-surface-variant)" stroke-width="1.6" stroke-dasharray="4 4" opacity="0.65"></path>` : ""}
+        ${sPath ? svg`<path d="${sPath}" fill="none" stroke="${showInlineLow ? "url(#pwcLowLineGrad)" : "var(--m3-on-surface-variant)"}" stroke-width="${showInlineLow ? "2" : "1.6"}" stroke-dasharray="4 4" opacity="${showInlineLow ? "0.78" : "0.65"}"></path>` : ""}
         <path d="${pPath}" fill="none" stroke="url(#pwcLineGrad)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path>
 
         ${series.map((s, i) => {
           const cx = xOf(i);
           const cy = yOf(primary[i]);
+          const cyLow = showInlineLow ? yOf(secondary[i]) : null;
           const isSel = i === this._selectedSlot;
-          const showLbl = n <= 8 || i % 2 === 0 || isSel;
+          const showLbl = n <= 8 || (n <= 12 ? i % 2 === 0 : i % 3 === 0) || isSel;
+          const showIcon = n <= 12 || i % 3 === 0 || isSel;
           const meta = CONDITION_META[s.condition] || CONDITION_META.partlycloudy;
           const precipTitle = precipLabels[i] ? ` · ${formatPrecipAmount(s.precip, precipUnit, false)}` : "";
+          const clickHint = this._timeframe === "daily" ? " · Tap for hourly" : "";
           const ptText = attr === "pressure" ? primary[i].toFixed(1) : `${primary[i]}${unit}`;
           const dotColor = attr === "temperature_and_precipitation" && this.config.use_color_thresholds !== false
             ? tempColor(s.val, tempUnit)
             : attr === "solar"
             ? "#fbbf24"
             : "var(--m3-primary)";
+          const lowDotColor = this.config.use_color_thresholds !== false
+            ? tempColor(s.val2, tempUnit)
+            : "var(--m3-on-surface-variant)";
           return svg`
-            <g @click=${() => (this._selectedSlot = i)} style="cursor:pointer;">
-              <title>${s.label}${s.dateLabel ? ` (${s.dateLabel})` : ""}: ${meta.label}${precipTitle}</title>
+            <g @click=${() => this._handleSlotClick(s, i)} style="cursor:pointer;">
+              <title>${s.label}${s.dateLabel ? ` (${s.dateLabel})` : ""}: ${meta.label}${precipTitle}${clickHint}</title>
               <rect x="${cx - Math.max(18, stepX / 2)}" y="0" width="${Math.max(36, stepX)}" height="${H}" fill="transparent"></rect>
-              ${isSel ? svg`<line x1="${cx}" y1="${topY - 4}" x2="${cx}" y2="${botY}" stroke="${dotColor}" stroke-width="1.5" opacity="0.45"></line>` : ""}
-              <circle cx="${cx}" cy="${cy}" r="${isSel ? 6 : 4.2}" fill="var(--m3-surface-low)" stroke="${dotColor}" stroke-width="2.6"></circle>
+              ${isSel ? svg`<line x1="${cx}" y1="${plotTopY - 4}" x2="${cx}" y2="${botY}" stroke="${dotColor}" stroke-width="1.5" opacity="0.45"></line>` : ""}
+              ${showIcon ? this._renderConditionSvgIcon(s.condition, cx, iconY, iconSize) : ""}
+              <circle cx="${cx}" cy="${cy}" r="${isSel ? 6 : n > 12 ? 3 : 4.2}" fill="var(--m3-surface-low)" stroke="${dotColor}" stroke-width="2.6"></circle>
               ${showLbl ? svg`<text x="${cx}" y="${(cy - 10).toFixed(1)}" text-anchor="middle" font-size="15.5" font-weight="800" fill="var(--m3-on-surface)">${ptText}</text>` : ""}
-              ${this._renderConditionSvgIcon(s.condition, cx, iconY, iconSize)}
+              ${showInlineLow ? svg`<circle cx="${cx}" cy="${cyLow}" r="${isSel ? 5 : 3.6}" fill="var(--m3-surface-low)" stroke="${lowDotColor}" stroke-width="2.2"></circle>` : ""}
+              ${showInlineLow && showLbl ? svg`<text x="${cx}" y="${(cyLow + 19).toFixed(1)}" text-anchor="middle" font-size="13.5" font-weight="700" fill="var(--m3-on-surface-variant)">${secondary[i]}${unit}</text>` : ""}
               ${showLbl ? svg`<text x="${cx}" y="${labelY}" text-anchor="middle" font-size="${n <= 8 ? "14" : "13.5"}" font-weight="${isSel ? "800" : "700"}" fill="${isSel ? "var(--m3-on-surface)" : "var(--m3-on-surface-variant)"}">${s.label}</text>` : ""}
               ${hasDateRow && showLbl && s.dateLabel ? svg`<text x="${cx}" y="${dateY}" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--m3-on-surface-variant)" opacity="0.85">${s.dateLabel}</text>` : ""}
-              ${hasSubRow ? svg`<text x="${cx}" y="${subY}" text-anchor="middle" font-size="13" font-weight="600" fill="var(--m3-on-surface-variant)">${attr === "temperature_and_precipitation" ? (this._timeframe === "daily" ? `${s.low}°` : `${s.hum}%`) : attr === "wind" ? `${s.wind}` : attr === "humidity" ? `${s.dew}°` : attr === "uv_clouds" ? (s.uv > 0 ? `UV ${s.uv}` : "") : attr === "solar" ? (s.cloud != null ? `${s.cloud}%` : "kWh") : ""}</text>` : ""}
+              ${hasSubRow ? svg`<text x="${cx}" y="${subY}" text-anchor="middle" font-size="13" font-weight="600" fill="var(--m3-on-surface-variant)">${attr === "temperature_and_precipitation" ? `${s.hum}%` : attr === "wind" ? `${s.wind}` : attr === "humidity" ? `${s.dew}°` : attr === "uv_clouds" ? (s.uv > 0 ? `UV ${s.uv}` : "") : attr === "solar" ? (s.cloud != null ? `${s.cloud}%` : "kWh") : ""}</text>` : ""}
+              ${hasPopRow && s.pop > 0 ? svg`<text x="${cx}" y="${popY}" text-anchor="middle" font-size="12" font-weight="700" fill="var(--m3-cool)">${s.pop}%</text>` : ""}
               ${hasPrecipRow && precipLabels[i] ? svg`<text x="${cx}" y="${precipY}" text-anchor="middle" font-size="${n > 8 ? "10" : "12"}" font-weight="700" fill="var(--m3-cool)">${precipLabels[i]}</text>` : ""}
             </g>
           `;
@@ -1699,7 +1834,7 @@ class PassableWeatherCard extends LitElement {
   }
 
   _renderForecastList(series, tempUnit, precipUnit = "in") {
-    if (!series.length) return html`<div class="empty-msg">Forecast data loading…</div>`;
+    if (!series.length) return this._renderForecastEmptyState();
     const minT = Math.min(...series.map((s) => s.low ?? s.val));
     const maxT = Math.max(...series.map((s) => s.high ?? s.val));
     const span = Math.max(1, maxT - minT);
@@ -1713,13 +1848,14 @@ class PassableWeatherCard extends LitElement {
           return html`
             <button
               class="list-row ${idx === this._selectedSlot ? "selected" : ""}"
-              @click=${() => (this._selectedSlot = idx)}
+              title="${this._timeframe === "daily" ? `${s.label}${s.dateLabel ? ` (${s.dateLabel})` : ""}: ${meta.label} · Tap for hourly` : `${s.label}: ${meta.label}`}"
+              @click=${() => this._handleSlotClick(s, idx)}
             >
               <span class="list-day">
                 <span>${s.label}</span>
                 ${s.dateLabel ? html`<span class="list-date">${s.dateLabel}</span>` : ""}
               </span>
-              <ha-icon .icon=${meta.icon} style="color:${meta.color};--mdc-icon-size:26px;"></ha-icon>
+              ${this._renderConditionHtmlIcon(s.condition, 28, meta.label)}
               <span class="list-pop" style="color:${this._chartAttr === "solar" ? "var(--m3-warn)" : "var(--m3-cool)"};">
                 ${this._chartAttr === "solar"
                   ? s.solar != null ? `${s.solar}` : "—"
@@ -2642,8 +2778,8 @@ class PassableWeatherCard extends LitElement {
                   <div class="forecast-toolbar single-line">
                     <div class="toolbar-left">
                       <div class="seg-group">
-                        <button class="${this._timeframe === "daily" ? "active" : ""}" @click=${() => { this._timeframe = "daily"; this._selectedSlot = 0; }}>Daily</button>
-                        <button class="${this._timeframe === "hourly" ? "active" : ""}" @click=${() => { this._timeframe = "hourly"; this._selectedSlot = 0; if (this._chartAttr === "solar") this._chartAttr = "temperature_and_precipitation"; }}>Hourly</button>
+                        <button class="${this._timeframe === "daily" ? "active" : ""}" @click=${() => { this._timeframe = "daily"; this._selectedDay = null; this._selectedSlot = this._lastDailySlot || 0; }}>Daily</button>
+                        <button class="${this._timeframe === "hourly" ? "active" : ""}" @click=${() => { this._timeframe = "hourly"; this._selectedDay = null; this._selectedSlot = 0; if (this._chartAttr === "solar") this._chartAttr = "temperature_and_precipitation"; }}>Hourly</button>
                       </div>
                       ${this._timeframe === "hourly"
                         ? html`
@@ -2683,8 +2819,8 @@ class PassableWeatherCard extends LitElement {
                   <div class="forecast-toolbar">
                     <div class="toolbar-left">
                       <div class="seg-group">
-                        <button class="${this._timeframe === "daily" ? "active" : ""}" @click=${() => { this._timeframe = "daily"; this._selectedSlot = 0; }}>Daily</button>
-                        <button class="${this._timeframe === "hourly" ? "active" : ""}" @click=${() => { this._timeframe = "hourly"; this._selectedSlot = 0; if (this._chartAttr === "solar") this._chartAttr = "temperature_and_precipitation"; }}>Hourly</button>
+                        <button class="${this._timeframe === "daily" ? "active" : ""}" @click=${() => { this._timeframe = "daily"; this._selectedDay = null; this._selectedSlot = this._lastDailySlot || 0; }}>Daily</button>
+                        <button class="${this._timeframe === "hourly" ? "active" : ""}" @click=${() => { this._timeframe = "hourly"; this._selectedDay = null; this._selectedSlot = 0; if (this._chartAttr === "solar") this._chartAttr = "temperature_and_precipitation"; }}>Hourly</button>
                       </div>
                       ${this._timeframe === "hourly"
                         ? html`
@@ -2718,6 +2854,35 @@ class PassableWeatherCard extends LitElement {
                     : ""}
                 `}
 
+            ${this._timeframe === "hourly" && this._selectedDay
+              ? html`
+                  <div class="selected-day-bar">
+                    <button
+                      class="day-nav-btn"
+                      @click=${() => {
+                        this._timeframe = "daily";
+                        this._selectedDay = null;
+                        this._selectedSlot = this._lastDailySlot || 0;
+                      }}
+                    >
+                      <ha-icon icon="mdi:arrow-left" style="--mdc-icon-size:15px;"></ha-icon>
+                      <span>Daily</span>
+                    </button>
+                    <span class="selected-day-title">
+                      Hourly · <strong>${this._selectedDay.label}${this._selectedDay.dateLabel ? ` ${this._selectedDay.dateLabel}` : ""}</strong>
+                    </span>
+                    <button
+                      class="day-nav-btn subtle"
+                      title="Show rolling hourly forecast"
+                      @click=${() => {
+                        this._selectedDay = null;
+                        this._selectedSlot = 0;
+                      }}
+                    >All hours</button>
+                  </div>
+                `
+              : ""}
+
             ${this.config.show_inspector_bar === true && sel
               ? (() => {
                   const selMeta = CONDITION_META[sel.condition] || CONDITION_META.partlycloudy;
@@ -2725,7 +2890,7 @@ class PassableWeatherCard extends LitElement {
                   return html`
                     <div class="inspector-bar">
                       <span class="inspector-lead">
-                        <ha-icon .icon=${selMeta.icon} style="color:${selMeta.color};--mdc-icon-size:20px;"></ha-icon>
+                        ${this._renderConditionHtmlIcon(sel.condition, 20, selMeta.label)}
                         <strong>${sel.label}${sel.dateLabel ? ` ${sel.dateLabel}` : ""}</strong>
                       </span>
                       ${this._chartAttr === "temperature_and_precipitation"
@@ -3224,6 +3389,57 @@ class PassableWeatherCard extends LitElement {
         display: inline-flex;
         align-items: center;
         gap: 6px;
+      }
+      .selected-day-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 4px 8px;
+        border-radius: 12px;
+        background: var(--m3-surface);
+        border: 1px solid var(--m3-outline-variant);
+        font-size: 12px;
+        flex-shrink: 0;
+      }
+      .day-nav-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 9px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid var(--m3-outline-variant);
+        background: var(--m3-secondary-container);
+        color: var(--m3-on-secondary-container);
+        font-family: inherit;
+        font-size: 11.5px;
+        font-weight: 700;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .day-nav-btn.subtle {
+        background: transparent;
+        color: var(--m3-on-surface-variant);
+      }
+      .selected-day-title {
+        color: var(--m3-on-surface-variant);
+        font-size: 12px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .selected-day-title strong {
+        color: var(--m3-on-surface);
+      }
+      .condition-svg-icon {
+        display: block;
+        flex-shrink: 0;
+      }
+      .empty-actions {
+        display: flex;
+        justify-content: center;
+        gap: 8px;
+        margin-top: 10px;
       }
       .forecast-visual {
         flex: 1 1 auto;

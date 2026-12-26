@@ -5,6 +5,16 @@ All notable changes to **Passable Weather Card** will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-25
+
+### Added
+- **Click-a-Day Hourly Drill-Down**: Clicking or tapping any day in the Daily forecast (Chart or List view) now automatically switches to the hourly forecast for that specific day, showing a compact `← Daily` / `All hours` context bar and a graceful fallback if the selected day is beyond the provider's hourly horizon.
+
+### Changed
+- **Chart Icons Above Temperature Curves**: Repositioned weather condition icons to a dedicated row above the temperature curves and value labels in chart mode (both daily and hourly).
+- **Inline Daily Minimum Temperatures**: Daily minimum temperatures now sit directly beneath their corresponding points on the min-temperature curve with matching point markers and a color-threshold dashed line, removing the duplicate low temp row at the bottom. Precipitation `%` moves cleanly below the date row on daily charts.
+- **Unified Weather Icons Across Views**: Shared the native inline SVG weather condition glyphs between Chart, List, and optional Inspector Bar views so icons match consistently everywhere.
+
 ## [1.3.0] - 2026-12-25
 
 ### Changed
