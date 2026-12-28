@@ -5,6 +5,13 @@ All notable changes to **Passable Weather Card** will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.2] - 2026-12-28
+
+### Fixed
+- **Radar Marker & Overlay Drift**: Removed the fixed `680×330` SVG `viewBox` (`preserveAspectRatio="xMidYMid slice"`) and measured the live `.radar-viewport` size with `ResizeObserver` (`clientWidth`/`clientHeight`) so the blue home marker, range rings, NWS polygons, lightning, quakes, and wildfires share the exact 1:1 CSS pixel coordinate space of the map tiles at every viewport size and during panning.
+- **Stable Range Rings**: Computed range ring scale (`metersPerPx`) using `homeLat` instead of `centerLat` so rings centered on Home no longer expand or contract when panning north or south.
+- **Radar Control Click Guard**: Prevented `.radar-viewport` pointer capture from starting a pan drag when clicking zoom or recenter buttons in `.radar-fab-col`, and added defensive `max-width: none; max-height: none; display: block;` rules to `.radar-tile`.
+
 ## [1.5.1] - 2026-12-28
 
 ### Changed

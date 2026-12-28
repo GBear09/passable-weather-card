@@ -1,6 +1,6 @@
 /**
  * Passable Weather Card
- * Version: 1.5.1
+ * Version: 1.5.2
  * GitHub: https://github.com/GBear09/passable-weather-card
  *
  * Material 3 Expressive Home Assistant weather card aligned with the Passable card
@@ -9,7 +9,7 @@
  * astronomy, and optional Passable ecosystem hooks (Smart Climate, Storm Watch, Solar Forecast).
  */
 
-const CARD_VERSION = "1.5.1";
+const CARD_VERSION = "1.5.2";
 
 const LitElement = Object.getPrototypeOf(
   customElements.get("ha-panel-lovelace") ||
@@ -412,6 +412,8 @@ class PassableWeatherCard extends LitElement {
       _radarZoom: { state: true },
       _radarCenterLat: { state: true },
       _radarCenterLon: { state: true },
+      _radarViewportW: { state: true },
+      _radarViewportH: { state: true },
       _radarFrame: { state: true },
       _radarPlaying: { state: true },
       _radarSpeed: { state: true },
@@ -461,6 +463,8 @@ class PassableWeatherCard extends LitElement {
     this._radarZoom = 9;
     this._radarCenterLat = null;
     this._radarCenterLon = null;
+    this._radarViewportW = 0;
+    this._radarViewportH = 0;
     this._radarFrame = 0;
     this._radarPlaying = false;
     this._radarSpeed = 1;
@@ -492,6 +496,8 @@ class PassableWeatherCard extends LitElement {
     this._dragStartLat = 0;
     this._dragStartLon = 0;
     this._embedCardEl = null;
+    this._radarResizeObserver = null;
+    this._observedRadarViewport = null;
     this._popupTouchStartY = undefined;
     this._popupTouchStartX = undefined;
     this._popupTouchCurrentY = undefined;
@@ -592,6 +598,43 @@ class PassableWeatherCard extends LitElement {
     clearTimeout(this._swipeResetTimer);
     this._unsubscribeForecasts();
     this._stopRadarLoop();
+    this._disconnectRadarViewportObserver();
+  }
+
+  _disconnectRadarViewportObserver() {
+    if (this._radarResizeObserver) {
+      this._radarResizeObserver.disconnect();
+      this._radarResizeObserver = null;
+    }
+    this._observedRadarViewport = null;
+  }
+
+  _syncRadarViewportObserver() {
+    const vp =
+      this._modalOpen && this._activeTab === "radar" && this.config?.radar_mode !== "embed"
+        ? this.shadowRoot?.querySelector(".radar-viewport")
+        : null;
+    if (!vp) {
+      this._disconnectRadarViewportObserver();
+      return;
+    }
+    const measure = () => {
+      const w = vp.clientWidth;
+      const h = vp.clientHeight;
+      if (w > 0 && h > 0 && (w !== this._radarViewportW || h !== this._radarViewportH)) {
+        this._radarViewportW = w;
+        this._radarViewportH = h;
+      }
+    };
+    if (vp !== this._observedRadarViewport) {
+      this._disconnectRadarViewportObserver();
+      this._observedRadarViewport = vp;
+      measure();
+      if (typeof ResizeObserver !== "undefined") {
+        this._radarResizeObserver = new ResizeObserver(measure);
+        this._radarResizeObserver.observe(vp);
+      }
+    }
   }
 
   updated(changedProps) {
@@ -607,6 +650,7 @@ class PassableWeatherCard extends LitElement {
     if (this._modalOpen && this._activeTab === "radar" && this.config?.radar_mode === "embed") {
       this._mountEmbedRadar();
     }
+    this._syncRadarViewportObserver();
     if (this._pendingScrollDayKey && this._timeframe === "hourly" && !this._unavailableDay) {
       const targetKey = this._pendingScrollDayKey;
       const smooth = this._pendingScrollSmooth;
@@ -1238,6 +1282,7 @@ class PassableWeatherCard extends LitElement {
   _finalizeCloseModal() {
     this._modalOpen = false;
     this._stopRadarLoop();
+    this._disconnectRadarViewportObserver();
     this._embedCardEl = null;
   }
 
@@ -2185,8 +2230,8 @@ class PassableWeatherCard extends LitElement {
     const zoom = isUS ? this._radarZoom : Math.min(7, this._radarZoom);
     const isDark = this._isDarkMode();
     const tileSize = 256;
-    const viewW = 680;
-    const viewH = 330;
+    const viewW = this._radarViewportW || 680;
+    const viewH = this._radarViewportH || 330;
     const centerTile = latLonToTileFloat(centerLat, centerLon, zoom);
     const originX = centerTile.x * tileSize - viewW / 2;
     const originY = centerTile.y * tileSize - viewH / 2;
@@ -2272,7 +2317,7 @@ class PassableWeatherCard extends LitElement {
     };
 
     const homePt = project(homeLat, homeLon);
-    const metersPerPx = (156543.03392 * Math.cos(toRad(centerLat))) / Math.pow(2, zoom);
+    const metersPerPx = (156543.03392 * Math.cos(toRad(homeLat))) / Math.pow(2, zoom);
     const pxPerMile = 1609.344 / metersPerPx;
     const strikes = this._getBlitzortungStrikes();
     const totalFrames = isUS
@@ -2292,6 +2337,7 @@ class PassableWeatherCard extends LitElement {
     const onTileLoad = (e) => { e.target.style.display = ""; };
 
     const onPtrDown = (e) => {
+      if (e.target?.closest?.(".radar-fab-col, button")) return;
       this._draggingRadar = true;
       this._dragStartX = e.clientX;
       this._dragStartY = e.clientY;
@@ -2358,7 +2404,6 @@ class PassableWeatherCard extends LitElement {
 
         <div
           class="radar-viewport"
-          style="width:100%;max-width:${viewW}px;aspect-ratio:${viewW}/${viewH};"
           @pointerdown=${onPtrDown}
           @pointermove=${onPtrMove}
           @pointerup=${onPtrUp}
@@ -2385,7 +2430,7 @@ class PassableWeatherCard extends LitElement {
               })}</div>`
             : ""}
 
-          <svg class="radar-overlay-svg" viewBox="0 0 ${viewW} ${viewH}" preserveAspectRatio="xMidYMid slice">
+          <svg class="radar-overlay-svg">
             ${this._radarShowRings
               ? ringMiles.map(
                   (mi) => svg`
@@ -4132,6 +4177,10 @@ class PassableWeatherCard extends LitElement {
       }
       .radar-viewport {
         position: relative;
+        width: 100%;
+        max-width: 680px;
+        aspect-ratio: 680 / 330;
+        box-sizing: border-box;
         overflow: hidden;
         border-radius: 18px;
         border: 1px solid var(--m3-outline-variant);
@@ -4142,7 +4191,7 @@ class PassableWeatherCard extends LitElement {
       .radar-viewport:active { cursor: grabbing; }
       .radar-tile-layer { position: absolute; inset: 0; pointer-events: none; }
       .osm-dark-filter { filter: invert(100%) hue-rotate(180deg) brightness(0.92) contrast(0.9) saturate(0.65); }
-      .radar-tile { position: absolute; width: 256px; height: 256px; user-select: none; -webkit-user-drag: none; }
+      .radar-tile { position: absolute; width: 256px; height: 256px; max-width: none; max-height: none; display: block; user-select: none; -webkit-user-drag: none; }
       .radar-precip-layer { opacity: 0.72; }
       .radar-overlay-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: auto; }
       .radar-fab-col { position: absolute; top: 10px; right: 10px; display: flex; flex-direction: column; gap: 6px; z-index: 4; }

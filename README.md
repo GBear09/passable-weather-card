@@ -1,7 +1,7 @@
 # Passable Weather Card
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/default)
-[![version](https://img.shields.io/badge/version-v1.5.1-blue.svg)](https://github.com/GBear09/passable-weather-card/releases)
+[![version](https://img.shields.io/badge/version-v1.5.2-blue.svg)](https://github.com/GBear09/passable-weather-card/releases)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 A Material 3 Expressive weather card for Home Assistant aligned with the Passable card design system (`passable-hvac-card`, `passable-vehicle-card`, and `passable-safety-card`). Combines an interactive Daily/Hourly forecast chart, a native NEXRAD/MRMS weather radar with NWS alert polygons & lightning overlays, a dual Sun + Moon astronomy view, and optional Passable ecosystem hooks—all in a single zero-CDN custom card.
