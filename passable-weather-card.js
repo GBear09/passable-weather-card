@@ -1,6 +1,6 @@
 /**
  * Passable Weather Card
- * Version: 1.5.0
+ * Version: 1.5.1
  * GitHub: https://github.com/GBear09/passable-weather-card
  *
  * Material 3 Expressive Home Assistant weather card aligned with the Passable card
@@ -9,7 +9,7 @@
  * astronomy, and optional Passable ecosystem hooks (Smart Climate, Storm Watch, Solar Forecast).
  */
 
-const CARD_VERSION = "1.5.0";
+const CARD_VERSION = "1.5.1";
 
 const LitElement = Object.getPrototypeOf(
   customElements.get("ha-panel-lovelace") ||
@@ -2862,9 +2862,12 @@ class PassableWeatherCard extends LitElement {
               const short = t.id === "alerts" && alerts.length > 0 ? `${t.short} (${alerts.length})` : t.short;
               return html`
                 <button
-                  class="popup-tab ${this._activeTab === t.id ? "active" : ""}"
+                  type="button"
+                  class="popup-tab ${this._activeTab === t.id ? "active-tab" : ""}"
                   role="tab"
+                  aria-selected=${this._activeTab === t.id ? "true" : "false"}
                   @click=${() => {
+                    if (this._activeTab !== t.id) this._fireHaptic("light");
                     this._activeTab = t.id;
                     if (t.id === "radar") {
                       this._fetchExternalRadarData(false);
@@ -2875,7 +2878,8 @@ class PassableWeatherCard extends LitElement {
                     }
                   }}
                 >
-                  <ha-icon .icon=${t.icon} style="--mdc-icon-size:16px;"></ha-icon>
+                  <ha-ripple></ha-ripple>
+                  <ha-icon .icon=${t.icon}></ha-icon>
                   <span class="tab-full">${label}</span>
                   <span class="tab-short">${short}</span>
                 </button>
@@ -3307,6 +3311,8 @@ class PassableWeatherCard extends LitElement {
         --m3-spatial-fast: var(--md-sys-motion-expressive-spatial-fast, 350ms cubic-bezier(0.42, 1.67, 0.21, 0.90));
         --m3-spatial-default: var(--md-sys-motion-expressive-spatial-default, 500ms cubic-bezier(0.38, 1.21, 0.22, 1.00));
         --m3-effects-fast: var(--md-sys-motion-expressive-effects-fast, 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00));
+        --m3-state-hover: color-mix(in srgb, var(--m3-on-surface) 8%, transparent);
+        --m3-state-press: color-mix(in srgb, var(--m3-on-surface) 12%, transparent);
         --m3-focus-ring: var(--wa-focus-ring, 3px solid var(--md-sys-color-secondary, var(--m3-primary)));
       }
 
@@ -3997,36 +4003,74 @@ class PassableWeatherCard extends LitElement {
       .popup-tabs {
         display: grid;
         grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 4px;
-        padding: 8px 14px;
-        background: var(--m3-surface);
-        border-bottom: 1px solid var(--m3-outline-variant);
+        background: transparent;
+        padding: 12px 16px 0;
+        gap: 2px;
+        width: 100%;
+        flex-shrink: 0;
+        box-sizing: border-box;
       }
       .popup-tab {
-        display: inline-flex;
+        position: relative;
+        overflow: hidden;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 6px;
+        gap: 3px;
         padding: 8px 6px;
-        border-radius: 14px;
-        border: none;
-        background: transparent;
+        min-height: 40px;
+        border-radius: 8px;
+        background: var(--m3-surface-highest);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 45%, transparent);
         color: var(--m3-on-surface-variant);
         font-family: inherit;
-        font-size: 12px;
-        font-weight: 700;
+        font-size: 0.72rem;
+        line-height: 1.15;
+        font-weight: 600;
+        text-align: center;
+        white-space: normal;
         cursor: pointer;
-        white-space: nowrap;
-        transition: background var(--m3-effects-fast), color var(--m3-effects-fast);
+        user-select: none;
+        box-sizing: border-box;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast), color var(--m3-effects-fast), border-color var(--m3-effects-fast);
       }
-      .popup-tab.active {
-        background: var(--m3-secondary-container);
+      .popup-tab:first-child {
+        border-start-start-radius: var(--m3-radius-full);
+        border-end-start-radius: var(--m3-radius-full);
+      }
+      .popup-tab:last-child {
+        border-start-end-radius: var(--m3-radius-full);
+        border-end-end-radius: var(--m3-radius-full);
+      }
+      .popup-tab ha-icon {
+        --mdc-icon-size: 16px;
+        flex-shrink: 0;
+      }
+      .popup-tab:hover {
         color: var(--m3-on-surface);
+        background: var(--m3-state-hover);
+      }
+      .popup-tab:active {
+        border-radius: 10px;
+        transform: scale(0.96);
+      }
+      .popup-tab.active-tab {
+        border-radius: var(--m3-radius-full);
+        background: var(--m3-secondary-container);
+        color: var(--m3-on-secondary-container);
+        border-color: color-mix(in srgb, var(--m3-primary) 40%, transparent);
+        font-weight: 700;
+        box-shadow: var(--md-sys-elevation-level1, 0 2px 6px rgba(0, 0, 0, 0.14));
+      }
+      .popup-tab.active-tab ha-icon {
+        color: var(--m3-on-secondary-container);
       }
       .tab-short { display: none; }
 
       .popup-body {
-        padding: 16px;
+        padding: 12px 16px 16px;
         overflow-y: auto;
         overscroll-behavior: contain;
         display: flex;
@@ -4164,6 +4208,19 @@ class PassableWeatherCard extends LitElement {
           opacity: 0.4;
           margin: 10px auto 0;
           flex-shrink: 0;
+        }
+      }
+
+      @media (max-width: 460px) {
+        .popup-tabs {
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+        .popup-tab {
+          padding: 7px 3px;
+          font-size: 0.68rem;
+        }
+        .popup-tab ha-icon {
+          --mdc-icon-size: 15px;
         }
       }
 

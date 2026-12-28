@@ -5,6 +5,11 @@ All notable changes to **Passable Weather Card** will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] - 2026-12-28
+
+### Changed
+- **Popup Tab Parity**: Aligned the popup tab bar with the Material 3 Expressive connected button group used across sibling Passable cards (stacked icon-over-label layout, pill-capped outer ends, full-pill elevated active state, spring hover/press states, `<ha-ripple>`, light haptic feedback, and compact mobile sizing).
+
 ## [1.5.0] - 2026-12-25
 
 ### Added
